@@ -155,9 +155,16 @@ local function loadMarkdown(path, kind)
   local meta, body = raw:match("^%-%-%-\n(.-)\n%-%-%-\n(.*)$")
   meta = "\n" .. (meta or "")
   local desc = meta:match("\ndescription:%s*([^\n]+)")
+  if desc and desc:match("^[>|]") then
+    desc = (meta:match("\ndescription:[^\n]*\n(.*)") or ""):match("^(.-)\n%S")
+      or meta:match("\ndescription:[^\n]*\n(.*)")
+    if desc then
+      desc = desc:gsub("%s+", " ")
+    end
+  end
   local name = path:match("([^/]+)%.md$")
   if kind == "skill" then
-    name = meta:match("\nname:%s*([%w_%-]+)") or path:match("([^/]+)/SKILL.md$")
+    name = meta:match("\nname:%s*[\"']?([%w_.%-]+)") or path:match("([^/]+)/SKILL.md$")
   end
   return { path = path, body = body or raw, name = name, description = desc or name, source = kind }
 end
@@ -193,12 +200,36 @@ function M.load(opts)
     local item = loadMarkdown(path, kind)
     assert(item.name, "Unknown resource name")
     local key = "/" .. (kind == "skill" and "skill:" or "") .. item.name
+    if resources.commands[key] and kind == "skill" then
+      for i, old in ipairs(resources.skills) do
+        if old.name == item.name then
+          table.remove(resources.skills, i)
+          break
+        end
+      end
+    end
     resources.commands[key] = item
     if kind == "skill" then
       resources.skills[#resources.skills + 1] = item
     end
   end
+  local function standardSkills(base)
+    if opts.noSkills then
+      return
+    end
+    for _, folder in ipairs({ ".claude/skills", ".agents/skills" }) do
+      for _, path in ipairs(discover(base .. "/" .. folder, "SKILL.md", 8)) do
+        add(path, "skill")
+      end
+    end
+  end
+  if os.getenv("HOME") then
+    standardSkills(os.getenv("HOME"))
+  end
   for _, dir in ipairs(dirs) do
+    if dir ~= root() then
+      standardSkills(resources.cwd)
+    end
     if not opts.noExtensions then
       local base = dir .. "/extensions"
       for _, path in ipairs(discover(base, "*.lua", 2)) do
@@ -211,7 +242,7 @@ function M.load(opts)
     local mcp = M.read(dir .. "/mcp.json")
     if mcp and opts.tools ~= "" then
       local config = assert(json.decode(mcp))
-      for name, cfg in pairs(config.mcpServers or {}) do
+      for name, cfg in pairs(config.mcpServers or config.servers or {}) do
         resources.servers[name] = cfg
       end
     end
@@ -271,7 +302,7 @@ function M.system(opts, tools, res)
     end
   end
   parts[1] = opts["system-prompt"]
-    or "You are a coding assistant running inside Bald Puppy, a coding agent harness. Help users inspect files, run commands, and modify code."
+    or "You are a coding assistant running inside Bald Puppy, a coding agent harness. Help users inspect files, run commands, and modify code. Respond in English unless the user requests another language. Keep private reasoning out of replies."
   if not opts["system-prompt"] then
     local available, names = {}, {}
     for _, t in ipairs(tools) do
@@ -316,6 +347,13 @@ function M.system(opts, tools, res)
   local skills = {}
   for _, item in ipairs(res.skills) do
     skills[#skills + 1] = item.name .. ": " .. item.description .. " (" .. item.path .. ")"
+  end
+  if #skills > 0 then
+    table.insert(
+      skills,
+      1,
+      "When a task matches a skill, load its instructions with load_skill or read before acting. Resolve relative paths from its directory."
+    )
   end
   section("skills", table.concat(skills, "\n"))
   local model = require("models").get(opts.provider, opts.model)

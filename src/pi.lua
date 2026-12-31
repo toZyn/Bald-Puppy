@@ -24,7 +24,7 @@ bald-puppy [options] [prompt]
   --login kimi-coding      Authorize this computer via device code
   --logout kimi-coding     Remove the saved device grant
   --base-url URL           Local or HTTPS API base
-  --tools LIST             Comma-separated read,bash,edit,write,ls,find,grep,tool_search,codemode
+  --tools LIST             Comma-separated read,bash,edit,write,ls,find,grep,web_search,ask_user,load_skill,tool_search,codemode
   --no-tools               Disable tools
   --session FILE           Create or resume a JSONL session
   -c, --continue           Resume latest session for this directory
@@ -46,7 +46,7 @@ Enabled tools run with your account permissions, without confirmation.
 local defaults = {
   provider = os.getenv("PI_PROVIDER") or "ollama",
   model = os.getenv("PI_MODEL"),
-  tools = "read,bash,edit,write",
+  tools = "read,bash,edit,write,web_search",
   mode = "text",
   autoCompact = true,
 }
@@ -218,11 +218,8 @@ local function main(previous)
     end
   end
   if
-    not opts.model and (
-      interactive
-      or not fixed
-      or (opts.provider ~= "ollama" and opts.provider ~= "llama.cpp")
-    )
+    not opts.model
+    and (interactive or not fixed or (opts.provider ~= "ollama" and opts.provider ~= "llama.cpp"))
   then
     opts.pendingModel = true
     opts.model = "Select model"
@@ -234,6 +231,51 @@ local function main(previous)
   assert(opts.mode == "text" or opts.mode == "json" or opts.mode == "rpc", "Invalid output mode")
   local max = tonumber(opts["max-turns"] or math.huge)
   assert(max and max >= 1 and (max == math.huge or max % 1 == 0), "Invalid turn limit")
+  local res = resources.load(opts)
+  local function contextual(name, description, properties, required, fn)
+    registry[name] = {
+      name = name,
+      description = description,
+      executionMode = "sequential",
+      parameters = { type = "object", properties = properties, required = required, additionalProperties = false },
+      execute = function(_, a, signal)
+        return { content = { { type = "text", text = fn(a, signal) } } }
+      end,
+    }
+    if not explicit.tools and not settings.defaultTools then
+      opts.tools = opts.tools .. "," .. name
+    end
+  end
+  if interactive and require("terminal").available() then
+    contextual(
+      "ask_user",
+      "Ask a question when you need a decision. Offer concise choices. The user can always type a custom answer.",
+      {
+        question = { type = "string", minLength = 1 },
+        options = { type = "array", items = { type = "string", minLength = 1 }, maxItems = 12 },
+      },
+      { "question" },
+      function(a, signal)
+        return assert(opts.ask, "No interactive terminal")(a, signal)
+      end
+    )
+  else
+    registry.ask_user = nil
+  end
+  if #res.skills > 0 then
+    contextual(
+      "load_skill",
+      "Load instructions for a named skill from the skills catalog before using it.",
+      { name = { type = "string" } },
+      { "name" },
+      function(a)
+        local item = assert(res.commands["/skill:" .. a.name], "Unknown skill")
+        return "Source: " .. item.path .. "\n" .. item.body
+      end
+    )
+  else
+    registry.load_skill = nil
+  end
   local tools, seen = {}, {}
   for name in opts.tools:gmatch("[^,]+") do
     assert(not seen[name], "Duplicate tool " .. name)
@@ -251,7 +293,6 @@ local function main(previous)
   local stream = provider.forProvider(opts.provider, opts["base-url"])
   local session = previous or openSession(opts.session, opts.resume)
   opts.session = session.path or nil
-  local res = resources.load(opts)
   if previous and session.history[1] and session.history[1].role == "system" then
     session.history[1].content = resources.system(opts, tools, res)
   end
@@ -346,7 +387,12 @@ local function main(previous)
     end
     local saved = session.lastModel()
     if saved and models.known(saved.provider) and not opts["base-url"] then
-      opts.runtime.command({ type = "set_model", provider = saved.provider, modelId = saved.modelId, restore = true })
+      opts.runtime.command({
+        type = "set_model",
+        provider = saved.provider,
+        modelId = saved.modelId,
+        restore = true,
+      })
     end
     opts.extensions.fire({ type = "session_start", reason = "switch", previousSessionFile = oldPath })
   end

@@ -18,6 +18,7 @@ char *setlocale(int,const char*);
 int wcwidth(int);
 ]])
 local M = {}
+local md = require("markdown")
 function M.available()
   return C.isatty(0) == 1 and C.isatty(1) == 1 and os.getenv("TERM") ~= "dumb"
 end
@@ -48,17 +49,27 @@ local function width(ch)
   end
   return math.max(0, C.wcwidth(cp))
 end
-local function wrap(text, cols)
+local function wrap(text, cols, words)
+  local split, carry
   local lines, start, n = {}, 1, 0
   for i, ch in text:gmatch("()([%z\1-\127\194-\244][\128-\191]*)") do
     local w = width(ch)
     if ch == "\n" or n + w > cols then
-      lines[#lines + 1] = text:sub(start, i - 1)
-      start = ch == "\n" and i + 1 or i
-      n = 0
+      if words and split and split > start and ch ~= "\n" then
+        lines[#lines + 1] = text:sub(start, split)
+        start, n = split + 1, n - carry
+      else
+        lines[#lines + 1] = text:sub(start, i - 1)
+        start = ch == "\n" and i + 1 or i
+        n = 0
+      end
+      split = nil
     end
     if ch ~= "\n" then
       n = n + w
+      if ch == " " then
+        split, carry = i, n
+      end
     end
   end
   lines[#lines + 1] = text:sub(start)
@@ -71,15 +82,15 @@ end
 local mascot = require("mascot")
 local rgb = not os.getenv("NO_COLOR")
 local motion = not os.getenv("NO_MOTION") and not os.getenv("BALD_PUPPY_NO_MOTION")
-local reset = rgb and "\27[48;2;39;41;43m\27[38;2;232;235;231m" or ""
+local reset = rgb and "\27[48;2;26;29;34m\27[38;2;232;235;231m" or ""
 local function color(n)
   if not rgb then
     return ""
   end
-  local tone = n == 81 and "195;215;169"
-    or n == 114 and "137;174;115"
+  local tone = n == 81 and "133;221;201"
+    or n == 114 and "250;199;142"
     or n == 203 and "255;155;145"
-    or n and n >= 244 and n <= 248 and "169;175;173"
+    or n and n >= 244 and n <= 248 and "163;174;192"
     or "232;235;231"
   return "\27[38;2;" .. tone .. "m"
 end
@@ -104,33 +115,36 @@ local function rail(w, phase)
   return line .. reset
 end
 local descriptions = {
-  connect = "Conectar proveedor",
-  motion = "Alternar animaciones",
-  help = "Ver comandos",
-  login = "Conectar proveedor",
-  logout = "Desconectar proveedor",
-  model = "Seleccionar modelo",
-  new = "Nueva sesión",
-  resume = "Reanudar sesión",
-  settings = "Preferencias",
-  compact = "Resumir contexto",
-  tree = "Explorar ramas",
-  quit = "Salir",
-  reload = "Recargar recursos",
-  trust = "Confianza del proyecto",
-  hotkeys = "Atajos de teclado",
-  export = "Exportar sesión",
-  import = "Importar sesión",
-  copy = "Copiar respuesta",
-  session = "Datos de sesión",
-  thinking = "Nivel de razonamiento",
-  name = "Nombrar sesión",
-  fork = "Crear rama",
-  clone = "Duplicar sesión",
-  share = "Compartir sesión",
-  bug = "Informar de un error",
-  changelog = "Cambios",
-  ["scoped-models"] = "Limitar modelos",
+  connect = "Connect a provider",
+  motion = "Toggle animation",
+  help = "Browse commands",
+  login = "Save a provider key",
+  logout = "Remove a saved key",
+  model = "Select model",
+  new = "Start a session",
+  resume = "Resume a session",
+  settings = "Adjust preferences",
+  compact = "Summarize context",
+  tree = "Browse branches",
+  quit = "Exit Bald Puppy",
+  reload = "Reload resources",
+  trust = "Manage project access",
+  hotkeys = "Keyboard shortcuts",
+  export = "Export a session",
+  import = "Import a session",
+  copy = "Copy the last reply",
+  session = "Session details",
+  thinking = "Reasoning level",
+  name = "Rename session",
+  fork = "Branch from a message",
+  clone = "Duplicate session",
+  share = "Share session",
+  bug = "Report an issue",
+  changelog = "Release notes",
+  ["scoped-models"] = "Limit model cycling",
+  skills = "Browse skills",
+  search = "Search the public web",
+  mcp = "Inspect MCP servers",
 }
 local function keys(timeout)
   local fd = ffi.new("struct pi_term_poll[1]")
@@ -151,7 +165,7 @@ local function ui(app, opts, run, initial, images)
   local screen = ffi.new("struct pi_winsize[1]")
   local input, cur, scroll, notice = "", 1, 0, ""
   local history, historyIndex = {}, 1
-  local running, quit, expanded, thinking = false, false, false, true
+  local running, quit, expanded, thinking = false, false, false, false
   local pending, pasting = "", false
   local lastFrame, oldWidth, oldHeight = {}, 0, 0
   local stat, statLog, statCount, statEntries
@@ -160,7 +174,7 @@ local function ui(app, opts, run, initial, images)
     notice = clean(text)
   end
   local status = "Ready"
-  local menu, panel, login
+  local menu, panel, login, question
   opts.readKey = function(name)
     login = name
     return "API key for " .. name .. " · Esc cancel"
@@ -193,6 +207,7 @@ local function ui(app, opts, run, initial, images)
         list[#list + 1] = word
       end
     end
+    table.sort(list)
     return list
   end
   local function draw(force)
@@ -231,8 +246,8 @@ local function ui(app, opts, run, initial, images)
     local function place(i, text, c)
       raw(i, color(c) .. clip(text))
     end
-    local modelName = opts.pendingModel and "Sin modelo" or s.model or "Sin modelo"
-    local provider = opts.pendingModel and "Sin conexión" or opts.provider or "Sin conexión"
+    local modelName = opts.pendingModel and "No model" or s.model or "No model"
+    local provider = opts.pendingModel and "Offline · /login" or opts.provider or "Offline · /login"
     local title = "Bald Puppy 1.12.0"
     local state = running
         and (now - lastText < 500 and "typing" or status == "Thinking" and "thinking" or status == "Working" and "thinking" or "typing")
@@ -241,42 +256,27 @@ local function ui(app, opts, run, initial, images)
     local header = 0
     if h >= 7 then
       header = 1
-      if menu or login then
-        place(margin + 1, " Bald Puppy", 81)
-      elseif w < 24 or h < 12 then
-        place(margin + 1, title .. " · " .. modelName, 81)
+      if menu or login or question or palette then
+        place(margin + 1, " Bald Puppy   /   " .. (question and "Decision" or "Workspace"), 81)
+      elseif w < 30 or h < 16 or #s.messages > 1 or panel then
+        place(margin + 1, " Bald Puppy  ·  " .. modelName, 81)
       else
-        local small = w < 76 or h < 31
-        local art = mascot(small, state, phase, rgb)
+        local art = mascot(state, phase, rgb)
         header = #art
-        local right = w - (small and 14 or 30)
-        local path = clean(opts.resources.cwd)
-        if #wrap(path, right) > 1 then
-          local start, used = #path + 1, 1
-          while start > 1 do
-            local j = previous(path, start)
-            used = used + width(path:sub(j, start - 1))
-            if used > right then
-              break
-            end
-            start = j
-          end
-          path = "…" .. path:sub(start)
-        end
-        local info = { title, modelName, provider, "Ideas que avanzan." }
-        if not small then
-          table.insert(info, "/help · Comandos")
-        end
-        table.insert(info, path)
+        local cwd = opts.resources.cwd
+        local info = { title, "", modelName, provider, "", cwd:match("[^/]+$") or cwd }
         for i, line in ipairs(art) do
-          raw(margin + i, line .. reset .. "  " .. color(i == 1 and 81 or 245) .. clip(info[i] or "", right))
+          raw(
+            margin + i,
+            line .. reset .. "  " .. color(i == 1 and 81 or i == 3 and 252 or 245) .. clip(info[i], w - 14)
+          )
         end
       end
     end
     local offset = margin + header
     local top = rows - 4
     local available = math.max(0, top - offset - 2)
-    local rule = rail(w, phase)
+    local rule = rail(w, running and phase or 0)
     raw(top, rule)
     raw(top + 2, rule)
     local value = menu and menu.query or login and ("•"):rep(#input) or input:gsub("\n", "↵")
@@ -290,7 +290,10 @@ local function ui(app, opts, run, initial, images)
       end
       x, start = x + n, j
     end
-    local hint = login and "API key…" or menu and "Filtrar…" or "Escribe un mensaje…"
+    local hint = question and "Type a custom answer…"
+      or login and "API key…"
+      or menu and "Filter…"
+      or "Message Bald Puppy…"
     raw(
       top + 1,
       color(114)
@@ -321,9 +324,11 @@ local function ui(app, opts, run, initial, images)
       details = modelName .. " · " .. details .. " · " .. (stat.sessionId or ""):sub(1, 8)
     end
     if opts.pendingModel then
-      details = "Sin conexión"
+      details = "Offline · /login"
     end
-    if not menu and not login then
+    if question or palette or menu then
+      place(rows - 1, " ↑↓ Move   Enter Select   Esc Back", 245)
+    elseif not login then
       place(rows - 1, " " .. details, 245)
     end
     local statuses = {}
@@ -333,15 +338,16 @@ local function ui(app, opts, run, initial, images)
     local summary = notice ~= "" and notice or table.concat(statuses, " ")
     if running then
       local spin = motion and ({ "◐", "◓", "◑", "◒" })[phase % 4 + 1] or "●"
-      local label = state == "thinking" and "Pensando"
-        or now - lastText < 500 and "Escribiendo"
-        or "Herramienta · " .. status
-      summary = ("%s %s · %d s · Esc cancela"):format(spin, label, (now - since) / 1000)
+      local label = opts.searchSignal and "Searching the web"
+        or state == "thinking" and "Thinking"
+        or now - lastText < 500 and "Writing"
+        or "Tool · " .. status
+      summary = ("%s %s · %d s · Esc stop"):format(spin, label, (now - since) / 1000)
     end
     place(top - 1, "  " .. (menu and "" or summary), 245)
     local log = {}
     local function add(text, c)
-      for _, line in ipairs(wrap(clean(text), w - 4)) do
+      for _, line in ipairs(wrap(clean(text), w - 4, c ~= 246)) do
         log[#log + 1] = { line, c }
       end
     end
@@ -357,47 +363,9 @@ local function ui(app, opts, run, initial, images)
       return text
     end
     local function richText(body)
-      local code = false
-      for line in (clean(body) .. "\n"):gmatch("([^\n]*)\n") do
-        local language = line:match("^%s*```(%S*)")
-        if language then
-          if language == "" then
-            language = "text"
-          end
-          add(
-            code and ("─"):rep(w - 4)
-              or "─ " .. language .. " " .. ("─"):rep(math.max(0, w - 7 - #language)),
-            245
-          )
-          code = not code
-        elseif code then
-          add(line, 252)
-        else
-          local heading = line:match("^#+%s+(.+)")
-          line = (heading or line)
-            :gsub("^>%s?", "│ ")
-            :gsub("^(%s*)[-*+] %[[xX]%] ", "%1✓ ")
-            :gsub("^(%s*)[-*+] %[ %] ", "%1○ ")
-            :gsub("^(%s*)[-*+] ", "%1• ")
-          if line:match("^%-%-%-+$") then
-            line = ("─"):rep(w - 4)
-          end
-          local firstLine = #log + 1
-          add(line, heading and 81 or 252)
-          for i = firstLine, #log do
-            local row = log[i]
-            local function style(pattern, seq)
-              row[1] = row[1]:gsub(pattern, function(t)
-                return rgb and seq .. t .. "\27[0m" .. reset .. color(row[2]) or t
-              end)
-            end
-            style("%*%*([^*]+)%*%*", "\27[1m")
-            style("`([^`]+)`", color(81))
-            row[3] = true
-          end
-        end
-      end
+      md.render(clean(md.visible(body)), w - 4, wrap, color, reset, rgb, log)
     end
+    local completed = {}
     local function render(m)
       if m.role == "custom" then
         if not m.display then
@@ -417,8 +385,24 @@ local function ui(app, opts, run, initial, images)
         return
       end
       if m.role == "user" then
-        add("› Tú", 245)
+        add("› You", 245)
       elseif m.role == "assistant" then
+        local visible = m.errorMessage or thinking or expanded or type(m.content) == "string"
+        if not visible then
+          for _, b in ipairs(m.content or {}) do
+            if
+              (b.type == "text" and md.visible(b.text) ~= "")
+              or b.type == "image"
+              or (b.type == "toolCall" and not completed[b.id])
+            then
+              visible = true
+              break
+            end
+          end
+        end
+        if not visible then
+          return
+        end
         add("● Bald Puppy", 81)
       elseif m.role == "toolResult" then
         local ok, custom =
@@ -427,32 +411,37 @@ local function ui(app, opts, run, initial, images)
           add(custom, 246)
           return
         end
+        if m.toolCallId then
+          completed[m.toolCallId] = true
+        end
         add((m.isError and "✗ " or "✓ ") .. m.toolName, m.isError and 203 or 114)
+        if not expanded and not m.isError then
+          return
+        end
       end
       local blocks = type(m.content) == "string" and { { type = "text", text = m.content } } or m.content
       for _, b in ipairs(blocks or {}) do
         if b.type == "text" then
           local body = markdown(b.text, m.role)
-          if m.role == "toolResult" and not expanded then
-            body = body:match("^[^\n]*"):sub(1, cols)
-          end
           if m.role == "assistant" then
             richText(body)
           else
-            add(body, m.role == "toolResult" and 246 or 252)
+            if body ~= "" then
+              add(body, m.role == "toolResult" and 246 or 252)
+            end
           end
         elseif b.type == "thinking" and thinking then
           add(markdown(b.thinking, "assistant-thinking"), 244)
-        elseif b.type == "toolCall" then
+        elseif b.type == "toolCall" and (expanded or not completed[b.id]) then
           local ok, custom =
             pcall(opts.renderTool, b.name, "renderCall", b.arguments, { expanded = expanded })
+          local args = b.arguments or {}
+          local detail = expanded and json.encode(args)
+            or type(args) == "table" and (args.path or args.command or args.query or args.name)
           add(
             ok and type(custom) == "string" and custom
-              or "→ "
-                .. b.name
-                .. " "
-                .. (json.encode(b.arguments) or ""):sub(1, expanded and 4096 or cols),
-            179
+              or "  ↳ " .. b.name .. "  " .. clip(tostring(detail or ""), math.max(4, w - 12 - #b.name)),
+            245
           )
         elseif b.type == "image" then
           add("[" .. b.mimeType .. "]", 245)
@@ -482,7 +471,12 @@ local function ui(app, opts, run, initial, images)
       end
       if used + #log == 0 and not s.streamingMessage then
         add("", 245)
-        add("¿Qué vamos a construir?", 81)
+        add("What would you like to build?", 81)
+        if available >= 5 then
+          add("", 245)
+          add("/model   Select model", 252)
+          add("/help    Browse commands", 245)
+        end
       end
       for i = #groups, 1, -1 do
         for _, line in ipairs(groups[i]) do
@@ -497,38 +491,72 @@ local function ui(app, opts, run, initial, images)
     end
     scroll = math.min(scroll, math.max(0, #log - available))
     local first = math.max(1, #log - available + 1 - scroll)
-    if menu or palette or login then
+    if question then
+      local lines = wrap(clean(question.title), w - 4, true)
+      local show = math.min(#lines, math.max(0, available - 1))
+      question.scroll = math.min(question.scroll or 0, #lines - show)
+      if #lines > show then
+        place(rows - 1, " PgUp/PgDn Read   Esc Cancel", 245)
+      end
+      for i = 1, show do
+        place(offset + i, "  " .. lines[i + question.scroll], 81)
+      end
+      local count = available - show
+      local first = math.max(1, question.index - count + 1)
+      for j = first, math.min(#question.items, first + count - 1) do
+        local chosen = j == question.index
+        place(
+          offset + show + 1 + j - first,
+          (chosen and "  ❯ " or "    ") .. question.items[j],
+          chosen and 114 or 252
+        )
+      end
+      place(top - 1, "  " .. (question.items[question.index] or ""), 245)
+    elseif menu or palette or login then
       local list = menu and menu.items or choices()
       local selected = menu and menu.index or index
       local title = login and ("API key · " .. login)
-        or menu and (menu.command or "Seleccionar modelo")
-        or "Comandos"
+        or menu and (menu.command and descriptions[menu.command:sub(2)] or "Select model")
+        or "Commands"
       if available > 0 then
-        place(offset + 1, "  " .. title, 81)
+        place(offset + 1, "  " .. title .. (login and "" or "   " .. #list), 81)
       end
       if not login then
-        local count = math.max(1, math.floor((available - 2) / 2))
+        local count = math.max(1, available - 1)
         local from = math.max(1, selected - count + 1)
         if #list == 0 and available > 1 then
-          place(offset + 2, "  Sin coincidencias", 245)
+          place(offset + 2, "  No matches", 245)
         end
         for j = from, math.min(#list, from + count - 1) do
           local item = list[j]
-          local row = offset + 2 + (j - from) * 2
+          local row = offset + 2 + (j - from)
           local label, desc
           if menu then
             label = item.label or item.id
-            desc = item.description or item.provider
+            desc = item.description or (not item.label and item.provider) or ""
           else
             local key = item:sub(2)
-            label = ("%-9s %s"):format(item, opts.descriptions[item] or descriptions[key] or "")
-            desc = "Uso: " .. item
+            label = item
+            desc = opts.descriptions[item]
+              or descriptions[key]
+              or (opts.resources.commands[item] or {}).description
+              or ""
           end
           if row < top - 1 then
-            place(row, (j == selected and "  ❯ " or "    ") .. label, j == selected and 81 or 252)
-          end
-          if row + 1 < top - 1 then
-            place(row + 1, "    " .. desc, 245)
+            local selectedRow = j == selected
+            local suffix = desc and desc ~= "" and desc ~= label and desc or ""
+            local name = ("%-12s"):format(label)
+            local text = name .. "  " .. suffix
+            if menu and not item.label then
+              text = label .. "  ·  " .. item.provider
+            end
+            place(row, (selectedRow and "  ❯ " or "    ") .. text, selectedRow and 81 or 252)
+            if selectedRow then
+              local detail = menu and not item.label and item.provider .. "/" .. item.id
+                or suffix ~= "" and suffix
+                or label
+              place(top - 1, "  " .. detail, 245)
+            end
           end
         end
       end
@@ -553,7 +581,7 @@ local function ui(app, opts, run, initial, images)
       end
     end
     lastFrame = frame
-    if not running then
+    if not running or question then
       output[#output + 1] = location(top + 1, pad + 4 + x) .. "\27[?25h"
     end
     io.write(table.concat(output))
@@ -612,7 +640,23 @@ local function ui(app, opts, run, initial, images)
     end
     if text == "/motion" then
       motion = not motion
-      notice = motion and "Animaciones activadas" or "Animaciones desactivadas"
+      notice = motion and "Motion enabled" or "Motion disabled"
+      return
+    end
+    if text == "/skills" and #opts.resources.skills > 0 then
+      local all = {}
+      for _, item in ipairs(opts.resources.skills) do
+        all[#all + 1] = { label = item.name, description = item.description, provider = item.name, id = "" }
+      end
+      table.sort(all, function(a, b)
+        return a.label < b.label
+      end)
+      menu = { command = text, all = all }
+      filter("")
+      return
+    end
+    if text == "/search" then
+      setInput("/search ")
       return
     end
     if text == "/connect" then
@@ -690,6 +734,7 @@ local function ui(app, opts, run, initial, images)
       return
     end
     if text == "/model" then
+      palette = false
       local result = action({ type = "get_available_models" })
       if result then
         local all = result.models
@@ -719,6 +764,31 @@ local function ui(app, opts, run, initial, images)
   end
   local function key(ch)
     activity = clock(1)
+    if question then
+      if ch:match("^\27%[<") then
+        return
+      end
+      local q = question
+      if ch == "\27" or ch == "\3" then
+        q.done = true
+        app:abort()
+      elseif ch == "\27[5~" or ch == "\27[6~" then
+        q.scroll = math.max(0, (q.scroll or 0) + (ch == "\27[5~" and -1 or 1))
+      elseif ch == "\27[A" or ch == "\27[B" or ch == "\t" then
+        q.index = (q.index - 1 + (ch == "\27[A" and -1 or 1)) % #q.items + 1
+      elseif ch == "\r" then
+        if q.index < #q.items or input:find("%S") then
+          q.answer = q.index < #q.items and q.items[q.index] or input
+          q.done = true
+        end
+      elseif ch == "\127" or ch == "\8" then
+        setInput(input:sub(1, previous(input, #input + 1) - 1))
+      elseif ch:byte() >= 32 and ch:byte() ~= 127 then
+        q.index = #q.items
+        insert(ch)
+      end
+      return
+    end
     local button = ch:match("^\27%[<(%d+);")
     if button then
       if not menu and not login and not palette and ch:sub(-1) == "M" then
@@ -783,7 +853,7 @@ local function ui(app, opts, run, initial, images)
     end
     notice = ""
     if menu then
-      if ch == "\27" then
+      if ch == "\27" or ch == "\3" then
         menu = nil
       elseif ch == "\27[A" then
         menu.index = math.max(1, menu.index - 1)
@@ -795,7 +865,11 @@ local function ui(app, opts, run, initial, images)
           if menu.command then
             local command = menu.command
             menu = nil
-            submit(command .. " " .. item.provider)
+            if command == "/skills" then
+              setInput("/skill:" .. item.provider .. " ")
+            else
+              submit(command .. " " .. item.provider)
+            end
             return
           end
           if action({ type = "set_model", provider = item.provider, modelId = item.id }) then
@@ -816,6 +890,9 @@ local function ui(app, opts, run, initial, images)
     elseif ch == "\3" or ch == "\27" then
       if running then
         app:abort()
+        if opts.searchSignal then
+          opts.searchSignal.aborted = true
+        end
         if opts.shell then
           opts.shell.aborted = true
         end
@@ -909,6 +986,9 @@ local function ui(app, opts, run, initial, images)
         end
         insert(clean(pending:sub(1, at - 1):gsub("\r\n?", "\n")))
         pending = pending:sub(at + 6)
+        if question then
+          question.index = #question.items
+        end
         pasting = false
       else
         local ch = pending:sub(1, 1)
@@ -940,7 +1020,7 @@ local function ui(app, opts, run, initial, images)
         else
           local old = input
           key(ch)
-          if old ~= input and not menu and not login and input ~= dismissed then
+          if old ~= input and not question and not menu and not login and input ~= dismissed then
             if input ~= "" or old ~= "/help" then
               palette = input:match("^/%S*$") ~= nil
             end
@@ -950,6 +1030,27 @@ local function ui(app, opts, run, initial, images)
       end
     end
     draw(data ~= "")
+  end
+  opts.ask = function(a, signal)
+    local saved, pos, open = input, cur, palette
+    local q = { title = a.question, items = {}, index = 1 }
+    for _, option in ipairs(a.options or {}) do
+      q.items[#q.items + 1] = option
+    end
+    q.items[#q.items + 1] = "Custom answer…"
+    question, palette = q, false
+    setInput("")
+    local ok, err = pcall(function()
+      draw(true)
+      while not q.done and not quit and not signal.aborted do
+        poll(100)
+      end
+    end)
+    question, input, cur, palette = nil, saved, pos, open
+    if not ok then
+      error(err, 0)
+    end
+    return assert(q.answer, "Question cancelled")
   end
   app.options.poll = function()
     poll(0)
@@ -971,7 +1072,7 @@ local function ui(app, opts, run, initial, images)
   end
   draw(true)
   while not quit and not opts.reload and not opts.shutdown do
-    poll(motion and 64 or 200)
+    poll(motion and #s.messages <= 1 and 100 or 250)
   end
 end
 function M.run(...)

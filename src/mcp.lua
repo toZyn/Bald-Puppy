@@ -7,29 +7,53 @@ local function quote(s)
   assert(type(s) == "string" and not s:find("%z"), "Invalid command argument")
   return "'" .. s:gsub("'", "'\\''") .. "'"
 end
+local function expand(value)
+  return (
+    value:gsub("%${([%w_]+)}", function(key)
+      return assert(os.getenv(key), "Missing MCP environment variable " .. key)
+    end)
+  )
+end
 local function transport(cfg)
   if cfg.url then
-    local session
+    local session, version
     return function(request, signal)
       local headers = { "Content-Type: application/json", "Accept: application/json, text/event-stream" }
       for k, v in pairs(cfg.headers or {}) do
         assert(k:match("^[%w%-]+$"), "Invalid MCP header")
-        headers[#headers + 1] = k .. ": " .. v
+        headers[#headers + 1] = k
+          .. ": "
+          .. assert(not expand(v):find("[\r\n]") and expand(v), "Invalid header value")
+      end
+      if version then
+        headers[#headers + 1] = "MCP-Protocol-Version: " .. version
       end
       if session then
         headers[#headers + 1] = "Mcp-Session-Id: " .. session
       end
       return http(cfg.url, headers, assert(json.encode(request)), signal, {
         maxRetries = 0,
+        timeout = math.ceil((cfg.timeoutMs or 30000) / 1000),
         allowEmpty = not request.id,
         onResponse = function(response)
           session = response.headers["mcp-session-id"] or session
         end,
       }, function(lines)
+        local buffer = {}
         for line in lines do
           local raw = line:match("^data:%s*(.*)$") or line
           local reply = json.decode(raw)
+          if not reply and not line:match("^[:%a]") then
+            buffer[#buffer + 1] = line
+            if line:match("^%s*}%s*$") then
+              reply = json.decode(table.concat(buffer, "\n"))
+            end
+          end
           if type(reply) == "table" and reply.id == request.id then
+            if request.method == "initialize" and reply.result then
+              version = reply.result.protocolVersion
+              assert(not version or version:match("^%d%d%d%d%-%d%d%-%d%d$"), "Invalid MCP version")
+            end
             return reply
           end
         end
@@ -41,7 +65,15 @@ local function transport(cfg)
     argv[#argv + 1] = quote(arg)
   end
   local signal = {}
-  local child = spawn("exec " .. table.concat(argv, " "), signal, false, true)
+  local prefix = ""
+  if cfg.cwd then
+    prefix = "cd " .. quote(cfg.cwd) .. " && "
+  end
+  for key, value in pairs(cfg.env or {}) do
+    assert(key:match("^[%a_][%w_]*$"), "Invalid variable name")
+    prefix = prefix .. "export " .. key .. "=" .. quote(expand(value)) .. " && "
+  end
+  local child = spawn(prefix .. "exec " .. table.concat(argv, " "), signal, false, true)
   local function close()
     child.close(true)
   end
@@ -87,44 +119,101 @@ function M.connect(app, name, cfg)
     return assert(reply.result)
   end
   local function setup()
-    call(
-      "initialize",
-      { protocolVersion = "2025-06-18", capabilities = {}, clientInfo = { name = "Bald Puppy", version = "1.12.0" } }
-    )
+    local init = call("initialize", {
+      protocolVersion = "2025-06-18",
+      capabilities = {},
+      clientInfo = { name = "Bald Puppy", version = "1.12.0" },
+    })
     send({ jsonrpc = "2.0", method = "notifications/initialized" }, {})
-    local cursor, used = nil, {}
-    repeat
-      local page = call("tools/list", { cursor = cursor })
-      for _, tool in ipairs(page.tools) do
-        local key = ("mcp__" .. name .. "__" .. tool.name):gsub("[^%w_]", "_")
-        assert(#key <= 64, "MCP tool name exceeds 64 characters")
-        local exposure = (cfg.toolExposure or {})[tool.name] or cfg.exposure or "codemode"
-        if exposure ~= "disabled" then
-          app:registerTool({
-            name = key,
-            description = tool.description or tool.name,
-            parameters = tool.inputSchema or { type = "object" },
-            executionMode = "sequential",
-            exposure = exposure,
-            namespace = name,
-            defaultActive = exposure == "direct",
-            execute = function(_, args, signal)
-              local result = call("tools/call", { name = tool.name, arguments = args }, signal)
-              return {
-                content = result.content or {},
-                isError = result.isError == true,
-                structuredContent = result.structuredContent,
-              }
-            end,
-          })
+    local caps = init.capabilities or {}
+    local pending = {}
+    local function add(tool)
+      pending[#pending + 1] = tool
+    end
+    local function endpoint(suffix, method, description, props, required)
+      if cfg.exposure == "disabled" then
+        return
+      end
+      add({
+        name = ("mcp__" .. name .. "__" .. suffix):gsub("[^%w_]", "_"),
+        description = description .. " on " .. name,
+        parameters = { type = "object", properties = props, required = required },
+        namespace = name,
+        executionMode = "sequential",
+        exposure = cfg.exposure or "direct",
+        defaultActive = not cfg.exposure or cfg.exposure == "direct",
+        execute = function(_, args, signal)
+          local result = call(method, args, signal)
+          return {
+            content = { { type = "text", text = assert(json.encode(result)) } },
+            structuredContent = result,
+          }
+        end,
+      })
+    end
+    local str = { type = "string" }
+    if caps.resources then
+      endpoint("resources_list", "resources/list", "List MCP resources", { cursor = str })
+      endpoint("resources_read", "resources/read", "Read an MCP resource by URI", { uri = str }, { "uri" })
+      endpoint("templates_list", "resources/templates/list", "List resource URI templates", { cursor = str })
+    end
+    if caps.prompts then
+      endpoint("prompts_list", "prompts/list", "List MCP prompts", { cursor = str })
+      endpoint(
+        "prompts_get",
+        "prompts/get",
+        "Get an MCP prompt",
+        { name = str, arguments = { type = "object", additionalProperties = str } },
+        { "name" }
+      )
+    end
+    if caps.tools or not (caps.prompts or caps.resources) then
+      local cursor, used = nil, {}
+      repeat
+        local page = call("tools/list", { cursor = cursor })
+        for _, tool in ipairs(page.tools) do
+          local key = ("mcp__" .. name .. "__" .. tool.name):gsub("[^%w_]", "_")
+          assert(#key <= 64, "MCP tool name exceeds 64 characters")
+          local exposure = (cfg.toolExposure or {})[tool.name] or cfg.exposure or "direct"
+          if exposure ~= "disabled" then
+            add({
+              name = key,
+              description = tool.description or tool.name,
+              parameters = tool.inputSchema or { type = "object" },
+              executionMode = "sequential",
+              exposure = exposure,
+              namespace = name,
+              defaultActive = exposure == "direct",
+              execute = function(_, args, signal)
+                local result = call("tools/call", { name = tool.name, arguments = args }, signal)
+                return {
+                  content = result.content or {},
+                  isError = result.isError == true,
+                  structuredContent = result.structuredContent,
+                }
+              end,
+            })
+          end
         end
-      end
-      cursor = page.nextCursor
-      assert(not cursor or not used[cursor], "Repeated MCP cursor")
-      if cursor then
-        used[cursor] = true
-      end
-    until not cursor
+        cursor = page.nextCursor
+        assert(not cursor or not used[cursor], "Repeated MCP cursor")
+        if cursor then
+          used[cursor] = true
+        end
+      until not cursor
+    end
+    local names = {}
+    for _, t in ipairs(app:getAllTools()) do
+      names[t.name] = true
+    end
+    for _, t in ipairs(pending) do
+      assert(not names[t.name], "Duplicate MCP tool " .. t.name)
+      names[t.name] = true
+    end
+    for _, t in ipairs(pending) do
+      app:registerTool(t)
+    end
+    return #pending
   end
   local ok, why = pcall(setup)
   if not ok then
@@ -132,6 +221,6 @@ function M.connect(app, name, cfg)
     error(why, 0)
   end
   app:on("session_shutdown", close)
-  return close
+  return close, why
 end
 return M

@@ -2,6 +2,8 @@ local compact = require("compact")
 local M = {}
 M.names = {
   "/help",
+  "/skills",
+  "/search",
   "/reload",
   "/trust",
   "/changelog",
@@ -30,6 +32,31 @@ M.names = {
 function M.run(line, opts, app, session, reset, prompt, images)
   local cmd, rest = line:match("^(/[%w_-]+)%s*(.*)$")
   local runtime = opts.runtime
+  if cmd == "/search" then
+    if rest == "" then
+      return "Usage: /search public search terms"
+    end
+    if not opts.selected.web_search then
+      return "Enable web_search with --tools to search"
+    end
+    opts.searchSignal = { poll = app.options.poll }
+    local ok, result = pcall(require("search"), { query = rest }, opts.searchSignal)
+    opts.searchSignal = nil
+    if not ok then
+      error(result, 0)
+    end
+    return result
+  end
+  if cmd == "/skills" then
+    local rows = {}
+    for _, item in ipairs(opts.resources.skills) do
+      if item.name:lower():find(rest:lower(), 1, true) then
+        rows[#rows + 1] = "/skill:" .. item.name .. "  " .. item.description
+      end
+    end
+    table.sort(rows)
+    return #rows > 0 and table.concat(rows, "\n") or "No matching skills"
+  end
   if cmd == "/reload" then
     opts.reload = true
     return "Reloading resources"
@@ -48,7 +75,7 @@ function M.run(line, opts, app, session, reset, prompt, images)
     return "Saved trust decision"
   end
   if cmd == "/changelog" then
-    return "Bald Puppy · LuaJIT\nCustom providers via models.json\nSession export and import · JSONL v3\nExtension events, labels and model selection\nhttps://github.com/toZyn/Bald-Puppy/commits/main"
+    return "Bald Puppy · LuaJIT\nMarkdown and interactive questions\nKeyless web search and skill discovery\nMCP resources, prompts and tools\nCustom providers via models.json\nSession export and import · JSONL v3\nExtension events, labels and model selection\nhttps://github.com/toZyn/Bald-Puppy/commits/main"
   end
   if cmd == "/bug" then
     local title = rest:gsub("[^%w%-_%.~]", function(c)
@@ -163,7 +190,7 @@ function M.run(line, opts, app, session, reset, prompt, images)
     return "Removed saved credentials for " .. rest
   end
   if cmd == "/hotkeys" then
-    return "Ctrl+L  Select model\nCtrl+P  Comandos\nCtrl+N  Cycle models\nShift+Tab  Thinking level\nCtrl+O  Tool details\nCtrl+T  Thinking text\nEsc  Cancel\nCtrl+D  Exit"
+    return "Ctrl+L  Select model\nCtrl+P  Commands\nCtrl+N  Cycle models\nShift+Tab  Thinking level\nCtrl+O  Tool details\nCtrl+T  Thinking text\nEsc  Cancel\nCtrl+D  Exit"
   end
   if cmd == "/help" then
     return table.concat(opts.commands, "  ")

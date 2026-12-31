@@ -484,8 +484,8 @@ function M.attach(app, opts, getSession)
   function app:registerMcpServer(name, cfg)
     assert(not servers[name], "Duplicate MCP server")
     if cfg.enabled ~= false then
-      local close = require("mcp").connect(self, name, cfg)
-      servers[name] = { close = close, config = cfg }
+      local close, count = require("mcp").connect(self, name, cfg)
+      servers[name] = { close = close, config = cfg, count = count }
     end
   end
   function app:getMcpServers()
@@ -542,17 +542,24 @@ function M.attach(app, opts, getSession)
     end
     builtin(require("discovery").tool(app))
     builtin(require("codemode")(app, getSession))
+    local failures = {}
     for name, cfg in pairs(opts.resources.servers or {}) do
-      app:registerMcpServer(name, cfg)
+      local ok, err = pcall(app.registerMcpServer, app, name, cfg)
+      if not ok then
+        failures[name] = tostring(err):match("^[^\n]+")
+      end
     end
     if not opts.customCommands["/mcp"] then
       app:registerCommand("mcp", function()
         local names = {}
-        for name in pairs(servers) do
-          names[#names + 1] = name
+        for name in pairs(failures) do
+          names[#names + 1] = name .. "  Unavailable · check configuration"
+        end
+        for name, server in pairs(servers) do
+          names[#names + 1] = name .. "  Connected · " .. server.count .. " tools"
         end
         table.sort(names)
-        return #names == 0 and "No MCP servers" or table.concat(names, ", ")
+        return #names == 0 and "No MCP servers" or table.concat(names, "\n")
       end)
     end
   end
