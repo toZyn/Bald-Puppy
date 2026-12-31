@@ -59,19 +59,29 @@ local function open(path, resume, parentSession)
     close()
     error("Session already in use")
   end
-  local entries, byId = {}, {}
+  local entries, byId, labels = {}, {}, {}
   local session = { path = path, entries = entries, close = close }
   local function append(entry)
     if not path then
       return
     end
     local line = wire.encode(entry) .. "\n"
-    if not fd or ffi.C.write(fd, line, #line) ~= #line or ffi.C.fsync(fd) ~= 0 then
+    if not fd or not require("posix")(fd, line) or ffi.C.fsync(fd) ~= 0 then
       close()
       error("Session write failed")
     end
   end
   local function index(row)
+    if row.type == "custom_message" then
+      row.message = {
+        role = "custom",
+        customType = row.customType,
+        content = row.content,
+        display = row.display,
+        details = row.details,
+        timestamp = row.timestamp,
+      }
+    end
     assert(row.id and not byId[row.id], "Invalid session entry id")
     assert(row.parentId == json.null or byId[row.parentId], "Missing session parent")
     assert(
@@ -80,11 +90,17 @@ local function open(path, resume, parentSession)
         or row.type == "model_change"
         or row.type == "thinking_level_change"
         or row.type == "session_info"
+        or row.type == "usage"
+        or row.type == "custom_message"
+        or row.type == "label"
         or row.type == "custom",
       "Unsupported entry " .. tostring(row.type)
     )
     if row.type == "session_info" then
       session.name = row.name
+    end
+    if row.type == "label" then
+      labels[row.targetId] = row.label
     end
     byId[row.id] = row
     entries[#entries + 1] = row
@@ -116,33 +132,43 @@ local function open(path, resume, parentSession)
     end
   end
   local function history()
-    local branch, history = {}, {}
+    local tail, history = {}, {}
     local row = byId[session.leafId]
+    local summary, boundary
     while row do
-      branch[#branch + 1] = row
+      if row.type == "compaction" and not summary then
+        summary = row
+        boundary = assert(byId[row.firstKeptEntryId], "Missing compaction boundary")
+      elseif row.type == "message" or row.type == "custom_message" then
+        tail[#tail + 1] = assert(row.message)
+        if row == boundary then
+          local system = summary.systemMessage
+          if not system then
+            local parent = byId[row.parentId]
+            while parent do
+              if parent.message and parent.message.role == "system" then
+                system = parent.message
+              end
+              parent = byId[parent.parentId]
+            end
+          end
+          if system then
+            history[1] = system
+          end
+          history[#history + 1] = {
+            role = "user",
+            content = "Prior conversation summary:\n" .. summary.summary,
+            timestamp = clock(),
+          }
+          boundary = nil
+          break
+        end
+      end
       row = byId[row.parentId]
     end
-    for i = #branch, 1, -1 do
-      local entry = branch[i]
-      if entry.type == "message" then
-        history[#history + 1] = assert(entry.message)
-      elseif entry.type == "compaction" then
-        local keep = assert(byId[entry.firstKeptEntryId], "Missing compaction boundary")
-        local summary =
-          { role = "user", content = "Prior conversation summary:\n" .. entry.summary, timestamp = clock() }
-        local reduced = { entry.systemMessage or history[1], summary }
-        local found = false
-        for _, m in ipairs(history) do
-          if m == keep.message then
-            found = true
-          end
-          if found then
-            reduced[#reduced + 1] = m
-          end
-        end
-        assert(found, "Invalid compaction boundary")
-        history = reduced
-      end
+    assert(not boundary, "Invalid compaction boundary")
+    for i = #tail, 1, -1 do
+      history[#history + 1] = tail[i]
     end
     return history
   end
@@ -163,6 +189,26 @@ local function open(path, resume, parentSession)
     row.timestamp = now()
     append(row)
     index(row)
+  end
+  session.header = header
+  function session.getEntry(id)
+    return byId[id]
+  end
+  function session.label(id)
+    return labels[id]
+  end
+  function session.branch(id)
+    local out = {}
+    local row = byId[id or session.leafId]
+    while row do
+      out[#out + 1] = row
+      row = byId[row.parentId]
+    end
+    for i = 1, math.floor(#out / 2) do
+      local j = #out + 1 - i
+      out[i], out[j] = out[j], out[i]
+    end
+    return out
   end
   function session.lastModel()
     local row = byId[session.leafId]
@@ -221,6 +267,16 @@ local function open(path, resume, parentSession)
     index(entry)
   end
   function session.save(message)
+    if message.role == "custom" then
+      add({
+        type = "custom_message",
+        customType = message.customType,
+        content = message.content,
+        display = message.display,
+        details = message.details,
+      })
+      return
+    end
     add({ type = "message", message = message })
   end
   function session.compact(summary, first, system, tokens)

@@ -102,7 +102,11 @@ local function ui(app, opts, run, initial, images)
   local running, quit, expanded, thinking = false, false, false, true
   local pending, pasting = "", false
   local lastFrame, oldWidth, oldHeight = {}, 0, 0
+  local stat, statLog, statCount, statEntries
   local lastPaint, lastInterrupt = 0, -1000
+  opts.notify = function(text)
+    notice = clean(text)
+  end
   local status = "Ready"
   local menu, panel, login
   opts.readKey = function(name)
@@ -112,7 +116,10 @@ local function ui(app, opts, run, initial, images)
   local function filter(query)
     menu.query, menu.items, menu.index = query, {}, 1
     for _, item in ipairs(menu.all) do
-      if (item.provider .. "/" .. item.id):lower():find(query:lower(), 1, true) then
+      local search = (menu.command == "/login" or menu.command == "/logout") and item.provider
+        or item.label
+        or item.provider .. "/" .. item.id
+      if search:lower():find(query:lower(), 1, true) then
         table.insert(menu.items, item)
       end
     end
@@ -153,7 +160,12 @@ local function ui(app, opts, run, initial, images)
       place(top + i, edit[first + i - 1] or "", 255)
     end
     place(rows - 2, rule, 74)
-    local stat = require("runtime").stats({ id = "" }, s.messages)
+    local entryCount = #app.sessionManager:getEntries()
+    if statLog ~= s.messages or statCount ~= #s.messages or statEntries ~= entryCount then
+      statEntries = entryCount
+      stat = opts.runtime.command({ type = "get_session_stats" })
+      statLog, statCount = s.messages, #s.messages
+    end
     local model = opts.runtime.model()
     local footer = ("%s  •  %s  ↑%s ↓%s  $%.4f"):format(
       opts.pendingModel and "No model" or opts.provider .. "/" .. s.model,
@@ -165,7 +177,12 @@ local function ui(app, opts, run, initial, images)
     if model.contextWindow then
       footer = footer .. "  " .. tokens(model.contextWindow) .. " ctx"
     end
-    place(rows - 1, os.getenv("PWD") or ".", 244)
+    local statuses = {}
+    for _, value in pairs(opts.statuses or {}) do
+      statuses[#statuses + 1] = value
+    end
+    table.sort(statuses)
+    place(rows - 1, table.concat(statuses, " ") .. " " .. (os.getenv("PWD") or "."), 244)
     place(rows, footer, 110)
     local summary = "Enter send   Shift+Tab thinking   Ctrl+L model   /help"
     if running then
@@ -181,7 +198,32 @@ local function ui(app, opts, run, initial, images)
         log[#log + 1] = { line, c }
       end
     end
+    local function markdown(text, kind)
+      for _, transform in ipairs(opts.markdown) do
+        if transform.types[kind] then
+          local ok, val = pcall(transform.fn, text, { messageType = kind, availableWidth = cols - 2 })
+          if ok and type(val) == "string" then
+            text = val
+          end
+        end
+      end
+      return text
+    end
     local function render(m)
+      if m.role == "custom" then
+        if not m.display then
+          return
+        end
+        local renderer = opts.renderers[m.customType]
+        if renderer then
+          local ok, body = pcall(renderer, m, { expanded = expanded, width = cols - 2 })
+          if ok and type(body) == "string" then
+            add(body, 81)
+            return
+          end
+        end
+        add(m.customType, 81)
+      end
       if m.role == "system" then
         return
       end
@@ -190,21 +232,33 @@ local function ui(app, opts, run, initial, images)
       elseif m.role == "assistant" then
         add("Bald Puppy", 114)
       elseif m.role == "toolResult" then
+        local ok, custom =
+          pcall(opts.renderTool, m.toolName, "renderResult", m, { expanded = expanded, isPartial = false })
+        if ok and type(custom) == "string" then
+          add(custom, 246)
+          return
+        end
         add((m.isError and "✗ " or "✓ ") .. m.toolName, m.isError and 203 or 114)
       end
       local blocks = type(m.content) == "string" and { { type = "text", text = m.content } } or m.content
       for _, b in ipairs(blocks or {}) do
         if b.type == "text" then
-          local body = b.text
+          local body = markdown(b.text, m.role)
           if m.role == "toolResult" and not expanded then
             body = body:match("^[^\n]*"):sub(1, cols)
           end
           add(body, m.role == "toolResult" and 246 or 252)
         elseif b.type == "thinking" and thinking then
-          add(b.thinking, 244)
+          add(markdown(b.thinking, "assistant-thinking"), 244)
         elseif b.type == "toolCall" then
+          local ok, custom =
+            pcall(opts.renderTool, b.name, "renderCall", b.arguments, { expanded = expanded })
           add(
-            "→ " .. b.name .. " " .. (json.encode(b.arguments) or ""):sub(1, expanded and 4096 or cols),
+            ok and type(custom) == "string" and custom
+              or "→ "
+                .. b.name
+                .. " "
+                .. (json.encode(b.arguments) or ""):sub(1, expanded and 4096 or cols),
             179
           )
         elseif b.type == "image" then
@@ -270,7 +324,16 @@ local function ui(app, opts, run, initial, images)
           j == menu.index and 81 or 248
         )
       end
-      place(top - 1, "Search: " .. menu.query .. "  (" .. #menu.items .. ")  ↑↓ Enter Esc", 81)
+      place(
+        top - 1,
+        (menu.command or "Select model")
+          .. " · Search: "
+          .. menu.query
+          .. "  ("
+          .. #menu.items
+          .. ")  ↑↓ Enter Esc",
+        81
+      )
     end
     local output = { "\27[?25l" }
     for i = 1, rows do
@@ -309,6 +372,14 @@ local function ui(app, opts, run, initial, images)
     historyIndex = #history + 1
     scroll = 0
     if running then
+      local command, args = text:match("^(/[%w_-]+)%s*(.*)$")
+      if opts.customCommands[command] then
+        local ok, result = pcall(opts.customCommands[command], args, app)
+        if not ok or result then
+          notice = tostring(result)
+        end
+        return
+      end
       local m = { role = "user", content = { { type = "text", text = text } }, timestamp = clock() }
       if follow then
         app:followUp(m)
@@ -323,6 +394,60 @@ local function ui(app, opts, run, initial, images)
       return
     end
     panel = nil
+    if
+      text == "/settings"
+      or text == "/thinking"
+      or text == "/resume"
+      or text == "/tree"
+      or text == "/fork"
+      or text == "/trust"
+    then
+      local rows = {}
+      local function choice(value, label)
+        rows[#rows + 1] = { provider = value, id = "", label = label or value }
+      end
+      if text == "/settings" then
+        local function toggle(key, label, on)
+          choice(key .. (on and " off" or " on"), label .. (on and "  on → off" or "  off → on"))
+        end
+        toggle("compaction", "Auto compaction", opts.autoCompact)
+        toggle("retry", "Retry on error", app.options.maxRetries > 0)
+      elseif text == "/trust" then
+        choice("no", "Do not trust " .. opts.resources.cwd)
+        choice("yes", "Trust " .. opts.resources.cwd)
+      elseif text == "/thinking" then
+        local result = action({ type = "get_available_thinking_levels" })
+        if not result then
+          return
+        end
+        for _, level in ipairs(result.levels) do
+          choice(level)
+        end
+      elseif text == "/resume" then
+        for _, row in ipairs(action({ type = "list_sessions" }) or {}) do
+          choice(row.path, row.name)
+        end
+      elseif text == "/tree" then
+        for _, row in ipairs(action({ type = "list_branches" }) or {}) do
+          choice(row.id, row.text)
+        end
+      else
+        local result = action({ type = "get_fork_messages" })
+        if not result then
+          return
+        end
+        for _, row in ipairs(result.messages) do
+          choice(row.entryId, row.text)
+        end
+      end
+      if #rows == 0 then
+        notice = "No matching entries"
+        return
+      end
+      menu = { command = text, all = rows }
+      filter("")
+      return
+    end
     if text == "/login" or text == "/logout" then
       local all = {}
       local auth = require("oauth")
@@ -357,7 +482,11 @@ local function ui(app, opts, run, initial, images)
     draw(true)
     local ok, message = pcall(run, text, attachments)
     running = false
-    notice = ok and (message or "") or tostring(message)
+    if ok and text:match("^/fork%s") and type(message) == "string" then
+      setInput(message)
+      message = "Fork created"
+    end
+    notice = ok and (message or notice) or tostring(message)
     if type(notice) == "string" and (notice:find("\n") or #notice >= oldWidth) then
       panel, notice = notice, "PgUp/PgDn · Esc close"
       scroll = math.max(0, #wrap(clean(panel), oldWidth - 2) - oldHeight + 6)
@@ -416,6 +545,11 @@ local function ui(app, opts, run, initial, images)
         filter(menu.query:sub(1, previous(menu.query, #menu.query + 1) - 1))
       elseif ch:byte() >= 32 then
         filter(menu.query .. ch)
+      end
+    elseif opts.shortcuts and opts.shortcuts[ch] then
+      local ok, result = pcall(opts.shortcuts[ch], app)
+      if not ok or result then
+        notice = tostring(result)
       end
     elseif ch == "\3" or ch == "\27" then
       if running then
@@ -563,7 +697,7 @@ local function ui(app, opts, run, initial, images)
     submit(initial, images)
   end
   draw(true)
-  while not quit do
+  while not quit and not opts.reload and not opts.shutdown do
     poll(120)
   end
 end

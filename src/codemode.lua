@@ -20,10 +20,17 @@ return function(app, getSession)
     description = "Run Lua source that combines tools. Invoke tools.read{path='file'}, inspect api() or searchTools(query), output text(value), and persist JSON with store(key,value) and load(key).",
     executionMode = "sequential",
     exposure = "model-only",
-    parameters = { type = "object", properties = { code = { type = "string", minLength = 1 } }, required = {
-      "code",
-    } },
+    parameters = {
+      type = "object",
+      properties = { code = { type = "string", minLength = 1 } },
+      required = {
+        "code",
+      },
+    },
     execute = function(_, args, signal)
+      for _, item in ipairs(app:getPendingNamespaces()) do
+        item.ready()
+      end
       local declarations, allowed = {}, {}
       for _, t in ipairs(app:getNestedTools()) do
         declarations[#declarations + 1] =

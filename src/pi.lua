@@ -15,7 +15,7 @@ Bald Puppy
 bald-puppy [options] [prompt]
   -p, --print              Run one prompt
   --mode text|json|rpc     Text, JSONL events or RPC on stdin
-  --provider NAME          ollama, llama.cpp, openai, openai-responses, anthropic, google
+  --provider NAME          Provider ID from --list-models, ollama or llama.cpp
   --model NAME             Model ID or PI_MODEL
   --list-models [SEARCH]   List chat models from the Pi catalog
   --thinking LEVEL         Select reasoning effort
@@ -43,7 +43,7 @@ bald-puppy [options] [prompt]
   -h, --help               Show this help
 Enabled tools run with your account permissions, without confirmation.
 ]]
-local opts = {
+local defaults = {
   provider = os.getenv("PI_PROVIDER") or "ollama",
   model = os.getenv("PI_MODEL"),
   tools = "read,bash,edit,write",
@@ -62,11 +62,17 @@ local flags = {
   ["append-system-prompt"] = true,
   ["max-turns"] = true,
 }
-local function main()
+local function main(previous)
+  local opts = {}
+  for k, v in pairs(defaults) do
+    opts[k] = v
+  end
+  models.configure()
   local i, words, plugins = 1, {}, {}
   local images = {}
   opts.skillPaths, opts.promptPaths = {}, {}
   local explicit = {}
+  opts.flagValues, opts.flags = {}, {}
 
   while i <= #arg do
     local a = arg[i]
@@ -144,6 +150,18 @@ local function main()
       else
         words[#words + 1] = attachment.text
       end
+    elseif key then
+      local name, value = key:match("^([^=]+)=(.*)$")
+      if not name then
+        name = key
+        if arg[i + 1] and arg[i + 1]:sub(1, 1) ~= "-" then
+          i = i + 1
+          value = arg[i]
+        else
+          value = true
+        end
+      end
+      opts.flagValues[name] = value
     elseif a:sub(1, 1) == "-" then
       error("Unknown option " .. a)
     else
@@ -151,13 +169,32 @@ local function main()
     end
     i = i + 1
   end
+  if previous then
+    words, images = {}, {}
+  end
+  if previous and previous.trustOverride ~= nil then
+    opts.trust = previous.trustOverride
+  else
+    opts.trust = opts.trust or resources.trust()
+  end
   local settings = resources.settings(opts.trust)
+  settings.enabledModels = resources.preference("enabledModels") or settings.enabledModels
   if not explicit.provider and not os.getenv("PI_PROVIDER") then
     opts.provider = settings.defaultProvider or opts.provider
   end
   opts.model = opts.model or settings.defaultModel
   opts.thinking = opts.thinking or settings.defaultThinkingLevel
+  opts.settings = settings
   local retry = settings.retry or {}
+  local enabled = resources.preference("retry")
+  if enabled ~= nil then
+    retry.enabled = enabled
+  end
+  local compactPref = resources.preference("compaction")
+  if compactPref ~= nil then
+    settings.compaction = settings.compaction or {}
+    settings.compaction.enabled = compactPref
+  end
   if not explicit.tools and type(settings.defaultTools) == "table" then
     opts.tools = table.concat(settings.defaultTools, ",")
   end
@@ -180,7 +217,13 @@ local function main()
       opts.provider, opts.model = m.provider, m.id
     end
   end
-  if not opts.model and interactive then
+  if
+    not opts.model and (
+      interactive
+      or not fixed
+      or (opts.provider ~= "ollama" and opts.provider ~= "llama.cpp")
+    )
+  then
     opts.pendingModel = true
     opts.model = "Select model"
   elseif not opts.model and (opts.provider == "ollama" or opts.provider == "llama.cpp") then
@@ -188,7 +231,6 @@ local function main()
     opts.model = opts.localModels[1] and opts.localModels[1].id
   end
   assert(opts.model and opts.model ~= "", "Select a model with --model provider/id")
-  assert(opts.model and opts.model ~= "", "Set PI_MODEL or --model")
   assert(opts.mode == "text" or opts.mode == "json" or opts.mode == "rpc", "Invalid output mode")
   local max = tonumber(opts["max-turns"] or math.huge)
   assert(max and max >= 1 and (max == math.huge or max % 1 == 0), "Invalid turn limit")
@@ -205,13 +247,14 @@ local function main()
   if not explicit.tools and settings.codemode and settings.codemode.mode == "on" then
     seen.codemode = true
   end
-  if not opts.pendingModel then
-    models.resolve(opts.provider, opts.model, opts["base-url"])
-  end
+
   local stream = provider.forProvider(opts.provider, opts["base-url"])
-  local session = openSession(opts.session, opts.resume)
+  local session = previous or openSession(opts.session, opts.resume)
   opts.session = session.path or nil
   local res = resources.load(opts)
+  if previous and session.history[1] and session.history[1].role == "system" then
+    session.history[1].content = resources.system(opts, tools, res)
+  end
   local history = session.history
   if #history == 0 then
     history[1] = {
@@ -223,7 +266,8 @@ local function main()
   end
   local ffi = require("ffi")
   local turns = 0
-  local app = agent.new({
+  local app
+  app = agent.new({
     model = opts.model,
     streamFn = stream,
     maxRetries = opts.noRetry and 0 or retry.maxRetries or 3,
@@ -253,9 +297,36 @@ local function main()
     idle = function()
       ffi.C.usleep(2000)
     end,
-    prepareRequest = function()
+    prepareRequest = function(request, signal)
       turns = turns + 1
       assert(turns <= max, "Turn limit reached")
+      if turns > 1 and opts.autoCompact and not signal.aborted then
+        local usage = app:getContextUsage()
+        if usage and usage.contextWindow then
+          local window = usage.contextWindow
+          local extra = 0
+          for i = #request.context.messages, 1, -1 do
+            local m = request.context.messages[i]
+            if m.role == "assistant" then
+              break
+            end
+            extra = extra + #wire.encode(m)
+          end
+          if usage.tokens + extra / 3 >= window - math.min(16384, math.floor(window / 4)) then
+            local result = require("compact")(app, session, nil, true)
+            if result then
+              request.context.messages = {}
+              for i, m in ipairs(app.state.messages) do
+                request.context.messages[i] = m
+              end
+              opts.extensions.fire({
+                type = "session_compact",
+                compactionEntry = session.entries[#session.entries],
+              })
+            end
+          end
+        end
+      end
     end,
   })
   local function replace(nextSession)
@@ -263,6 +334,7 @@ local function main()
       nextSession.history[1] = history[1]
       nextSession.save(history[1])
     end
+    local oldPath = session.path
     session.close()
     session = nextSession
     opts.session = session.path or nil
@@ -272,16 +344,20 @@ local function main()
     for i, m in ipairs(history) do
       app.state.messages[i] = m
     end
+    local saved = session.lastModel()
+    if saved and models.known(saved.provider) and not opts["base-url"] then
+      opts.runtime.command({ type = "set_model", provider = saved.provider, modelId = saved.modelId, restore = true })
+    end
+    opts.extensions.fire({ type = "session_start", reason = "switch", previousSessionFile = oldPath })
   end
   local runtime = require("runtime").attach(app, opts, function()
     return session
   end, replace)
   opts.runtime = runtime
-  if opts.thinking then
-    runtime.command({ type = "set_thinking_level", level = opts.thinking })
-  end
+
   local commands = require("commands")
-  opts.commands, opts.customCommands, opts.descriptions, opts.resources = commands.names, {}, {}, res
+  opts.commands, opts.customCommands, opts.descriptions, opts.resources =
+    { unpack(commands.names) }, {}, {}, res
   for key in pairs(res.commands) do
     opts.commands[#opts.commands + 1] = key
   end
@@ -301,7 +377,25 @@ local function main()
       init(app)
     end
   end
+  for flag in pairs(opts.flagValues) do
+    assert(opts.flags[flag], "Unknown option --" .. flag)
+  end
   extensions.start()
+  if opts.pendingModel then
+    local chosen = models.default(fixed and opts.provider or nil)
+    if chosen then
+      runtime.command({ type = "set_model", provider = chosen.provider, modelId = chosen.id, restore = true })
+    end
+  end
+  if not fixed and opts.model then
+    local name, id = opts.model:match("^([^/]+)/(.+)$")
+    if name and models.known(name) then
+      runtime.command({ type = "set_model", provider = name, modelId = id, restore = true })
+    end
+  end
+  if not opts.pendingModel then
+    models.resolve(opts.provider, opts.model, opts["base-url"])
+  end
   local available = {}
   for _, tool in ipairs(app:getAllTools()) do
     available[tool.name] = true
@@ -335,8 +429,16 @@ local function main()
   then
     local saved = session.lastModel()
     if saved and models.known(saved.provider) then
-      runtime.command({ type = "set_model", provider = saved.provider, modelId = saved.modelId, restore = true })
+      runtime.command({
+        type = "set_model",
+        provider = saved.provider,
+        modelId = saved.modelId,
+        restore = true,
+      })
     end
+  end
+  if opts.thinking then
+    runtime.command({ type = "set_thinking_level", level = opts.thinking })
   end
   local function prompt(input, images)
     turns = 0
@@ -373,7 +475,7 @@ local function main()
         end
       end
       if opts.pendingModel then
-        return "No model selected. Use /login or /model provider/id."
+        error("No model selected. Use /login or /model provider/id.", 0)
       end
     end
     input = resources.transform(input, res)
@@ -436,6 +538,7 @@ local function main()
       error(app.state.errorMessage, 0)
     end
   end
+  opts.prompt = prompt
   local function reset()
     if opts.session then
       replace(openSession())
@@ -463,7 +566,7 @@ local function main()
     if initial ~= "" or #images > 0 then
       prompt(initial, images)
     end
-    while true do
+    while not opts.reload and not opts.shutdown do
       io.write("> ")
       io.flush()
       local line = io.read()
@@ -486,12 +589,24 @@ local function main()
     assert(initial and (#initial > 0 or #images > 0), "Expected prompt")
     prompt(initial, images)
   end
-  extensions.fire({ type = "session_shutdown" })
+  extensions.fire({ type = "session_shutdown", reason = opts.reload and "reload" or "quit" })
+  if opts.reload then
+    session.history = app.state.messages
+    if opts.trustOverride ~= nil then
+      session.trustOverride = opts.trustOverride
+    end
+    return session
+  end
   if session then
     session.close()
   end
 end
-local ok, err = pcall(main)
+local ok, err = pcall(function()
+  local previous
+  repeat
+    previous = main(previous)
+  until not previous
+end)
 if not ok then
   io.stderr:write(tostring(err), "\n")
   os.exit(1)

@@ -102,6 +102,9 @@ function M.tool(app)
     },
     execute = function(_, a)
       assert(a.query:match("%S"), "query must not be empty")
+      for _, item in ipairs(app:getPendingNamespaces()) do
+        item.ready()
+      end
       local candidates, active, seen = {}, app:getActiveTools(), {}
       for _, name in ipairs(active) do
         seen[name] = true

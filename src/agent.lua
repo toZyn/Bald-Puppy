@@ -143,9 +143,14 @@ local function execute(ctx, cfg, msg, call, emit, signal, parallel)
       return failure("Operation aborted")
     end
     local started = clock(1)
+    local accepting = true
     local ok, result = pcall(tool.execute, call.id, args, signal, function(partial)
+      if not accepting then
+        return
+      end
       event("tool_execution_update", { args = args, partialResult = partial })
     end)
+    accepting = false
     durationMs = clock(1) - started
     if ok and type(result) ~= "table" then
       ok, result = false, "Invalid tool result"
@@ -480,6 +485,12 @@ function Agent:subscribe(fn)
     end
   end
 end
+function Agent:abort()
+  local signal = self.signal or self.compactSignal
+  if signal then
+    signal.aborted = true
+  end
+end
 function Agent:steer(m)
   self.steering[#self.steering + 1] = m
 end
@@ -542,7 +553,9 @@ function Agent:_run(prompts, skip)
     cfg.convertToLlm = function(messages)
       local out = {}
       for _, m in ipairs(messages) do
-        if m.role == "system" or m.role == "user" or m.role == "assistant" or m.role == "toolResult" then
+        if m.role == "custom" then
+          out[#out + 1] = { role = "user", content = m.content, timestamp = m.timestamp }
+        elseif m.role == "system" or m.role == "user" or m.role == "assistant" or m.role == "toolResult" then
           out[#out + 1] = m
         end
       end

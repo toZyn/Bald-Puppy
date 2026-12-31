@@ -55,7 +55,7 @@ pi-lua --tools read,grep,find,ls
 pi-lua --provider openai --base-url http://127.0.0.1:8080/v1 --model local --tools read
 ```
 
-Con llama.cpp puedes omitir el modelo si el servidor lo anuncia. El programa consulta el catálogo local del servidor al iniciar.
+Con llama.cpp puedes omitir el modelo si el servidor lo anuncia. En modo interactivo consulta el servidor local al enviar la primera instrucción si has elegido ese proveedor y no has indicado un modelo.
 
 ```sh
 pi-lua --provider llama.cpp --base-url http://127.0.0.1:18081 --tools read --no-session -p 'Lee dato.txt'
@@ -66,6 +66,33 @@ El catálogo incluido contiene metadatos de modelos y precios. La presencia de u
 
 `--login kimi-coding` inicia la autorización por código de dispositivo. Los datos de acceso quedan en texto claro con permisos 0600 en `~/.pi-lua-auth`. Usa `--logout kimi-coding` para eliminar el registro local. Las pruebas de autorización usan respuestas simuladas.
 
+### Proveedores configurables
+
+Guarda `models.json` en el directorio de usuario del agente. Este ejemplo agrega un servidor compatible con Chat Completions. Sustituye el identificador y los límites por los que anuncia tu servidor.
+
+```json
+{
+  "providers": {
+    "local": {
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "api": "openai-completions",
+      "models": [{"id": "local-model", "contextWindow": 32768, "maxTokens": 4096}]
+    }
+  }
+}
+```
+
+Selecciona `/model local/local-model`. También se admiten `openai-responses`, `anthropic-messages` y `google-generative-ai`. Puedes indicar `apiKey` y `headers` mediante valores literales o variables como `$MODEL_API_KEY`. La configuración no ejecuta comandos para obtener claves. Al cambiar la URL de un proveedor incorporado, configura explícitamente su autenticación.
+
+| Proveedor | Variables de entorno |
+| --- | --- |
+| Azure OpenAI | `AZURE_OPENAI_API_KEY` y `AZURE_OPENAI_RESOURCE_NAME` o `AZURE_OPENAI_BASE_URL`. Para cambiar el nombre de despliegue usa `AZURE_OPENAI_DEPLOYMENT_NAME_MAP=modelo=despliegue` |
+| Cloudflare Workers AI | `CLOUDFLARE_API_KEY` y `CLOUDFLARE_ACCOUNT_ID` |
+| Cloudflare AI Gateway | Las anteriores y `CLOUDFLARE_GATEWAY_ID` |
+| Vertex AI en modo Express | `GOOGLE_CLOUD_API_KEY` |
+
+Estos cuatro adaptadores tienen pruebas locales de construcción de solicitudes. La autenticación y la inferencia reales requieren validación con cada servicio.
+
 ### Historial
 
 Las sesiones usan JSONL v3 en `~/.pi-lua/agent/sessions` o bajo `PI_CODING_AGENT_DIR`. Se guardan en texto claro, incluidas las respuestas de las herramientas. Cada archivo admite un escritor. La ruta predeterminada es independiente del historial de Pi. Usa copias para probar sesiones del original, ya que la compatibilidad de los tipos de entrada es limitada.
@@ -74,6 +101,16 @@ Las sesiones usan JSONL v3 en `~/.pi-lua/agent/sessions` o bajo `PI_CODING_AGENT
 - `/tree` lista entradas y padres. `/tree ID` cambia de rama. El siguiente mensaje se enlaza a esa entrada.
 - `/compact` solicita al modelo un resumen de los turnos anteriores y conserva el turno más reciente. El archivo original conserva las entradas previas.
 - `/new`, `/session`, `/model NAME`, `/help` y `/quit` controlan la sesión interactiva.
+
+### Sesiones largas y comandos
+
+La compactación automática usa los límites declarados por el modelo y el consumo comunicado por el proveedor. Puede resumir entre tandas de herramientas. El archivo JSONL conserva los resultados anteriores. Un resumen puede omitir detalles. Reabrir una sesión recupera el historial, sin reiniciar procesos interrumpidos. El transporte aplica un límite de baja velocidad de 600 segundos a las peticiones sin plazo explícito.
+
+- `/resume`, `/tree`, `/fork`, `/thinking` y `/settings` ofrecen selección interactiva. `/scoped-models openai/*,anthropic/*` limita el ciclo de Ctrl+P. `/scoped-models all` restaura el conjunto completo.
+- `/export copia.jsonl` guarda las entradas y ramas. `/import copia.jsonl` admite sesiones v3 del mismo directorio. El destino debe estar libre. La exportación HTML muestra la conversación activa.
+- `/reload` vuelve a cargar los recursos y las extensiones. `/trust yes` y `/trust no` guardan la decisión para el directorio actual.
+- `/copy` usa un programa de portapapeles del sistema. `/bug` genera un enlace al formulario del repositorio. `/changelog` muestra cambios de Bald Puppy.
+- `/share gist` publica el HTML mediante GitHub CLI, incluido el contenido de las herramientas. Cualquier persona con la URL puede leerlo. No lo uses con sesiones confidenciales.
 
 ### RPC y extensiones
 
@@ -117,9 +154,15 @@ Al iniciar se cargan `extensions/*.lua` y `extensions/*/init.lua` del directorio
 
 Los ejemplos instalados residen en `$PREFIX/lib/pi-lua/examples/extensions`. Desde el repositorio puedes probar `luajit src/pi.lua -e examples/extensions/hello.lua --tools hello`. Las extensiones pueden registrar comandos, herramientas y manejadores de eventos. `tool_search` permite descubrir y activar herramientas diferidas. `codemode` ejecuta Lua en un proceso con recursos limitados y permite invocar herramientas. No es una barrera de seguridad. Actívalos explícitamente con `--tools read,tool_search,codemode` si confías en las herramientas disponibles.
 
+### Extensiones Lua
+
+El inicializador recibe el agente. Los ejemplos en [examples/extensions](examples/extensions) muestran cómo registrar comandos y herramientas, guardar estado por rama y transformar la presentación. Los manejadores de eventos reciben el evento y el contexto. `pi:on` devuelve una función de desuscripción. Usa `pi.events.on` y `pi.events.emit` para intercambiar datos entre extensiones.
+
+Los adaptadores Lua usan funciones en lugar de promesas. `registerPendingNamespace` acepta un cargador que se ejecuta al consultar herramientas. Los renderizadores devuelven texto para la terminal. `registerProvider` admite un protocolo conocido o una función Lua `streamSimple(model, context, options, update, signal)` que emite actualizaciones y devuelve el mensaje final. `registerVirtualModel` permite seleccionar un modelo físico por petición. El enrutamiento y los componentes gráficos tienen diferencias con las interfaces de Pi.
+
 ## Cobertura y límites
 
-La interfaz de terminal, la presentación de imágenes, los proveedores, la autenticación, los formatos de sesión, RPC, MCP y la API de extensiones tienen diferencias frente a Pi. Las extensiones JavaScript y TypeScript requieren traducción. Se incluyen cinco ejemplos portados a Lua. El validador de esquemas cubre un subconjunto de JSON Schema. Las operaciones síncronas de archivo pueden bloquear el proceso. Las pruebas locales no certifican los servicios en la nube.
+La interfaz de terminal, la presentación de imágenes, los proveedores, la autenticación, los formatos de sesión, RPC, MCP y la API de extensiones tienen diferencias frente a Pi. Las extensiones JavaScript y TypeScript requieren traducción. Se incluyen 14 ejemplos portados a Lua. El validador de esquemas cubre un subconjunto de JSON Schema. Las operaciones síncronas de archivo pueden bloquear el proceso. Las pruebas locales no certifican los servicios en la nube.
 
 ## Paquete Debian
 

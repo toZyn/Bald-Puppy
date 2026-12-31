@@ -14,10 +14,46 @@ end
 local function root()
   return os.getenv("PI_CODING_AGENT_DIR") or (os.getenv("HOME") or ".") .. "/.pi-lua/agent"
 end
+M.root = root
+function M.quote(value)
+  return "'" .. value:gsub("'", "'\\''") .. "'"
+end
 local function cwd()
   local b = ffi.new("char[4096]")
   assert(ffi.C.getcwd(b, 4096) ~= nil)
   return ffi.string(b)
+end
+local function preferences()
+  local path = root() .. "/preferences.json"
+  local raw = M.read(path)
+  return raw and assert(json.decode(raw)) or {}, path
+end
+function M.preference(key, value)
+  local data, path = preferences()
+  if value == nil then
+    return data[key]
+  end
+  assert(os.execute("umask 077; mkdir -p -- " .. M.quote(root())) == 0)
+  data[key] = value
+  ffi.cdef([[int mkstemp(char *);]])
+  local write = require("posix")
+  local temp = ffi.new("char[?]", #path + 9, path .. ".XXXXXX")
+  local fd = ffi.C.mkstemp(temp)
+  assert(fd >= 0, "Cannot create preferences")
+  local ok = write(fd, assert(json.encode(data))) and ffi.C.fsync(fd) == 0
+  local file = ffi.string(temp)
+  if ffi.C.close(fd) ~= 0 or not ok or not os.rename(file, path) then
+    os.remove(file)
+    error("Cannot save preferences")
+  end
+end
+function M.trust(value)
+  local projects = M.preference("projects") or {}
+  if value ~= nil then
+    projects[cwd()] = value
+    M.preference("projects", projects)
+  end
+  return projects[cwd()] == true
 end
 function M.settings(trust)
   local opts = {}

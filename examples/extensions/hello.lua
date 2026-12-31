@@ -9,9 +9,12 @@ return function(pi)
       required = { "name" },
     },
     execute = function(_, params)
-      return { content = { { type = "text", text = "Hello, " .. params.name .. "!" } }, details = {
-        greeted = params.name,
-      } }
+      return {
+        content = { { type = "text", text = "Hello, " .. params.name .. "!" } },
+        details = {
+          greeted = params.name,
+        },
+      }
     end,
   })
 end

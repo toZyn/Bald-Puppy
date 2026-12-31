@@ -4,8 +4,7 @@ local json = require("cjson.safe")
 local function escape(s)
   return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"))
 end
-return function(session, messages, path)
-  path = path or ("pi-" .. session.id .. ".html")
+local function html(session, messages, path)
   assert(type(path) == "string" and not path:find("%z"), "Invalid output path")
   local out = {
     [1] = [[<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><title>Bald Puppy session</title>
@@ -31,9 +30,26 @@ return function(session, messages, path)
     table.insert(out, "</article>")
   end
   local data = table.concat(out, "\n") .. "</main></html>"
+  return data
+end
+return function(session, messages, path)
+  path = path or ("bald-puppy-" .. session.id .. ".html")
+  assert(type(path) == "string" and not path:find("%z"), "Invalid output path")
   local fd = ffi.C.open(path, 193, ffi.new("int", 384))
   assert(fd >= 0, "Cannot create export. Choose a new file name.")
-  local ok = ffi.C.write(fd, data, #data) == #data and ffi.C.fsync(fd) == 0
+  local write = require("posix")
+  local ok = pcall(function()
+    if path:match("%.jsonl$") then
+      local encode = require("wire").encode
+      assert(write(fd, encode(session.header) .. "\n"))
+      for _, entry in ipairs(session.entries) do
+        assert(write(fd, encode(entry) .. "\n"))
+      end
+    else
+      assert(write(fd, html(session, messages, path)))
+    end
+    assert(ffi.C.fsync(fd) == 0)
+  end)
   if ffi.C.close(fd) ~= 0 or not ok then
     os.remove(path)
     error("Export failed")

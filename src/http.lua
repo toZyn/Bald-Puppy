@@ -26,7 +26,10 @@ int usleep(unsigned int);
 local curl
 for _, name in ipairs({ "libcurl.so.4", "libcurl.so", "curl" }) do
   local ok, library = pcall(ffi.load, name)
-  if ok then curl = library; break end
+  if ok then
+    curl = library
+    break
+  end
 end
 assert(curl, "libcurl is required")
 assert(curl.curl_global_init(3) == 0, "libcurl init failed")
@@ -112,7 +115,12 @@ local function open(url, headers, body, signal, timeout)
     option(20079, headerWriter)
     option(10177, "localhost,127.0.0.1,::1") -- NOPROXY
     option(78, long(15)) -- CONNECTTIMEOUT
-    option(13, long(timeout or 600)) -- TIMEOUT
+    if timeout then
+      option(13, long(timeout))
+    else
+      option(19, long(1)) -- LOW_SPEED_LIMIT
+      option(20, long(600)) -- LOW_SPEED_TIME
+    end
     option(99, long(1)) -- NOSIGNAL
     assert(curl.curl_multi_add_handle(multi, easy) == 0, "Cannot start HTTP request")
     attached = true

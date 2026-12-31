@@ -99,7 +99,7 @@ function M.request(model, ctx, ollama)
   return body
 end
 
-local function parse(lines, model, provider, update, signal)
+local function parse(lines, model, provider, update, signal, onPacket)
   local ollama = provider == "ollama"
   local msg = { role = "assistant", model = model, provider = provider, content = {}, timestamp = clock() }
   local adapter, state = adapters[provider], {}
@@ -147,6 +147,9 @@ local function parse(lines, model, provider, update, signal)
       local packet, why = json.decode(data)
       if not packet then
         error(why)
+      end
+      if onPacket then
+        onPacket(packet, model)
       end
       if packet.error then
         error(type(packet.error) == "table" and packet.error.message or packet.error)
@@ -210,7 +213,7 @@ local function parse(lines, model, provider, update, signal)
               { type = "toolCall", id = tool.id or ("call_" .. key), name = fn.name or "", arguments = {} }
             block.thoughtSignature = tool.thoughtSignature
             msg.content[#msg.content + 1] = block
-            calls[key] = { block = block, raw = "", index = #msg.content }
+            calls[key] = { block = block, raw = {}, index = #msg.content }
             event("toolcall_start", #msg.content)
           elseif fn.name then
             calls[key].block.name = calls[key].block.name .. fn.name
@@ -223,7 +226,7 @@ local function parse(lines, model, provider, update, signal)
           if type(fragment) == "table" then
             fragment = assert(json.encode(fragment))
           end
-          c.raw = c.raw .. fragment
+          c.raw[#c.raw + 1] = fragment
           event("toolcall_delta", c.index, fragment)
         end
       end
@@ -243,8 +246,9 @@ local function parse(lines, model, provider, update, signal)
     event("text_end", indices.text)
   end
   for _, call in pairs(calls) do
-    local args = json.decode(call.raw)
-    if type(args) ~= "table" or not call.raw:match("^%s*{") or call.block.name == "" then
+    local raw = table.concat(call.raw)
+    local args = json.decode(raw)
+    if type(args) ~= "table" or not raw:match("^%s*{") or call.block.name == "" then
       problem = "Malformed tool call"
     else
       call.block.arguments = args
@@ -268,7 +272,7 @@ local function parse(lines, model, provider, update, signal)
   return msg
 end
 
-function M.new(provider, base, key)
+function M.new(provider, base, key, extraHeaders, source)
   local localApi = provider == "ollama"
   local adapter = assert(adapters[provider], "Unsupported provider")
   base = base or adapter.base
@@ -280,7 +284,26 @@ function M.new(provider, base, key)
   return function(model, ctx, options, update, signal)
     local url = base .. (type(adapter.path) == "function" and adapter.path(model) or adapter.path)
     local token = options.apiKey or key
+    local auth = adapter.auth or "Authorization: Bearer "
+    if source == "azure" then
+      auth = "api-key: "
+      local version = os.getenv("AZURE_OPENAI_API_VERSION") or "v1"
+      assert(version:match("^[%w.%-]+$"), "Invalid Azure API version")
+      url = url .. "?api-version=" .. version
+    elseif source == "cloudflare-ai-gateway" then
+      auth = "cf-aig-authorization: Bearer "
+    end
     local payload = (adapter.request or M.request)(model, ctx, localApi)
+    if source == "azure" then
+      for id, deployment in (os.getenv("AZURE_OPENAI_DEPLOYMENT_NAME_MAP") or ""):gmatch("([^,=]+)=([^,]+)") do
+        if id:match("^%s*(.-)%s*$") == model then
+          payload.model = deployment:match("^%s*(.-)%s*$")
+        end
+      end
+    end
+    if provider == "anthropic" and options.maxTokens then
+      payload.max_tokens = options.maxTokens
+    end
     if options.reasoning and options.reasoning ~= "off" then
       if provider == "openai-responses" then
         payload.reasoning = { effort = options.reasoning, summary = "auto" }
@@ -295,16 +318,19 @@ function M.new(provider, base, key)
     end
     local body = assert(json.encode(payload))
     local headers = { "Content-Type: application/json" }
+    for _, line in ipairs(extraHeaders or {}) do
+      headers[#headers + 1] = line
+    end
     if adapter.headers then
       for line in adapter.headers:gmatch("[^\r\n]+") do
         headers[#headers + 1] = line
       end
     end
     if token then
-      headers[#headers + 1] = (adapter.auth or "Authorization: Bearer ") .. token
+      headers[#headers + 1] = auth .. token
     end
     local ok, result = pcall(http, url, headers, body, signal, options, function(lines)
-      return parse(lines, model, provider, update, signal)
+      return parse(lines, model, provider, update, signal, options.onProviderStreamEvent)
     end)
     if not ok then
       return {
@@ -321,12 +347,58 @@ function M.new(provider, base, key)
   end
 end
 function M.forProvider(name, custom)
-  local last, stream, entry
   return function(model, ctx, options, update, signal)
-    if last ~= model then
-      local protocol, base, key, metadata = models.resolve(name, model, custom)
-      stream = M.new(protocol, base, key)
-      last, entry = model, metadata
+    local route = models.virtual(name, model)
+    if route then
+      local previous
+      for i = #ctx.messages, 1, -1 do
+        local message = ctx.messages[i]
+        if
+          message.role == "assistant"
+          and message.stopReason ~= "error"
+          and message.stopReason ~= "aborted"
+        then
+          previous =
+            { model = models.get(message.provider, message.model), thinkingLevel = message.thinkingLevel }
+          break
+        end
+      end
+      local tail = ctx.messages[#ctx.messages]
+      local target = route.route({
+        model = route.model,
+        messages = ctx.messages,
+        signal = signal,
+        previous = previous,
+        reason = options.compacting and "compaction"
+          or tail and tail.role == "toolResult" and "tool"
+          or "user",
+        thinkingLevel = options.reasoning or "off",
+      })
+      local physical = assert(target.model, "Missing route destination")
+      assert(not models.virtual(physical.provider, physical.id), "Virtual model recursion")
+      assert(models.get(physical.provider, physical.id), "Unknown physical model")
+      local nextOptions = {}
+      for k, v in pairs(options) do
+        nextOptions[k] = v
+      end
+      nextOptions.reasoning = target.thinkingLevel
+      if nextOptions.reasoning == "off" then
+        nextOptions.reasoning = nil
+      end
+      local response = M.forProvider(physical.provider)(physical.id, ctx, nextOptions, update, signal)
+      response.thinkingLevel = target.thinkingLevel or "off"
+      return response
+    end
+    local protocol, base, key, entry = models.resolve(name, model, custom)
+    local handler = models.handler(name)
+    local stream
+    if handler then
+      stream = function(_, context, params, notify, abort)
+        params.apiKey = params.apiKey or key
+        return handler(entry, context, params, notify, abort)
+      end
+    else
+      stream = M.new(protocol, base, key, not custom and models.headers(name), name)
     end
     local function forward(e)
       e.partial.provider = name
@@ -342,6 +414,9 @@ function M.forProvider(name, custom)
     then
       assert(entry and entry.baseUrl == "https://api.kimi.com/coding/v1", "Unexpected OAuth destination")
       options.apiKey = require("oauth").access(name, signal)
+    end
+    if entry and entry.maxTokens and not options.maxTokens then
+      options.maxTokens = math.min(entry.maxTokens, 32000)
     end
     local response = stream(model, ctx, options, forward, signal)
     response.provider = name

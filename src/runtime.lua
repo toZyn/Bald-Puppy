@@ -46,6 +46,16 @@ function M.stats(session, messages)
       result.cost = result.cost + (u.cost and u.cost.total or 0)
     end
   end
+  for _, row in ipairs(session.entries or {}) do
+    if row.type == "usage" then
+      for _, field in ipairs({ "input", "output", "cacheRead", "cacheWrite" }) do
+        local n = row.usage[field] or 0
+        result.tokens[field] = result.tokens[field] + n
+        result.tokens.total = result.tokens.total + n
+      end
+      result.cost = result.cost + (row.usage.cost and row.usage.cost.total or 0)
+    end
+  end
   return result
 end
 function M.attach(app, opts, getSession, replace)
@@ -60,6 +70,9 @@ function M.attach(app, opts, getSession, replace)
   end
   local function levels()
     local m = current()
+    if m.thinkingLevels then
+      return m.thinkingLevels
+    end
     if m.reasoning == false then
       return { "off" }
     end
@@ -94,6 +107,7 @@ function M.attach(app, opts, getSession, replace)
     if not restore then
       getSession().record({ type = "model_change", modelId = id, provider = name })
     end
+    local previous = not opts.pendingModel and current() or nil
     s.model, opts.provider, app.options.streamFn = id, name, stream
     opts.model, opts.pendingModel = id, nil
     local first = s.messages[1]
@@ -102,7 +116,17 @@ function M.attach(app, opts, getSession, replace)
         return "<model>\nYou are powered by the model " .. id .. " (provider: " .. name .. ").\n</model>"
       end, 1)
     end
-    return current()
+    local model = current()
+    app.model = model
+    if opts.extensions then
+      opts.extensions.fire({
+        type = "model_select",
+        model = model,
+        previousModel = previous,
+        source = restore and "restore" or "set",
+      })
+    end
+    return model
   end
   local function available()
     local list = opts["base-url"] and {} or models.list(nil, true)
@@ -128,6 +152,41 @@ function M.attach(app, opts, getSession, replace)
         shell.aborted = true
       end
       return
+    end
+    if k == "list_sessions" then
+      local cwd = opts.resources.cwd
+      local resources = require("resources")
+      local dir = resources.root() .. "/sessions/--" .. cwd:sub(2):gsub("[/:]", "-") .. "--"
+      local pipe = assert(io.popen("ls -1t -- " .. resources.quote(dir) .. " 2>/dev/null"))
+      local rows = {}
+      for file in pipe:lines() do
+        local path = dir .. "/" .. file
+        if file:match("^[%w._%-]+%.jsonl$") and path ~= session.path then
+          rows[#rows + 1] = { path = path, name = file:gsub("%.jsonl$", "") }
+        end
+      end
+      pipe:close()
+      return rows
+    end
+    if k == "list_branches" then
+      local rows = {}
+      for _, e in ipairs(session.entries) do
+        if e.type == "custom" and opts.entries[e.customType] then
+          local text = opts.entries[e.customType](e, { expanded = false })
+          if type(text) == "string" then
+            rows[#rows + 1] = { id = e.id, text = text }
+          end
+        elseif e.message then
+          local label = session.label(e.id)
+          rows[#rows + 1] = {
+            id = e.id,
+            text = (label and "[" .. label .. "] " or "") .. e.message.role .. "  " .. messageText(e.message)
+              :sub(1, 150)
+              :gsub("%s+", " "),
+          }
+        end
+      end
+      return rows
     end
     if k == "get_commands" then
       local list = {}
@@ -218,7 +277,21 @@ function M.attach(app, opts, getSession, replace)
     end
     if k == "cycle_model" then
       local list = available()
-      if #list <= 1 then
+      local patterns = (opts.settings or {}).enabledModels
+      if patterns and #patterns > 0 then
+        local scoped = {}
+        for _, m in ipairs(list) do
+          for _, pattern in ipairs(patterns) do
+            local match = "^" .. pattern:lower():gsub("([^%w*])", "%%%1"):gsub("%*", ".*") .. "$"
+            if (m.provider .. "/" .. m.id):lower():match(match) or m.id:lower():match(match) then
+              scoped[#scoped + 1] = m
+              break
+            end
+          end
+        end
+        list = scoped
+      end
+      if #list == 0 then
         return json.null
       end
       for i, m in ipairs(list) do
@@ -227,6 +300,7 @@ function M.attach(app, opts, getSession, replace)
           return { model = setModel(nextModel.provider, nextModel.id), thinkingLevel = s.thinkingLevel }
         end
       end
+      return { model = setModel(list[1].provider, list[1].id), thinkingLevel = s.thinkingLevel }
     end
     if k == "set_thinking_level" then
       return setThinking(cmd.level)
@@ -265,6 +339,13 @@ function M.attach(app, opts, getSession, replace)
     end
     error("Unsupported command: " .. tostring(k), 0)
   end
-  return { model = current, command = command }
+  local function lastText()
+    for i = #s.messages, 1, -1 do
+      if s.messages[i].role == "assistant" then
+        return messageText(s.messages[i])
+      end
+    end
+  end
+  return { model = current, command = command, lastText = lastText }
 end
 return M
