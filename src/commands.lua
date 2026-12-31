@@ -163,7 +163,7 @@ function M.run(line, opts, app, session, reset, prompt, images)
     return "Removed saved credentials for " .. rest
   end
   if cmd == "/hotkeys" then
-    return "Ctrl+L  Select model\nCtrl+P  Cycle models\nShift+Tab  Thinking level\nCtrl+O  Tool details\nCtrl+T  Thinking text\nEsc  Cancel\nCtrl+D  Exit"
+    return "Ctrl+L  Select model\nCtrl+P  Comandos\nCtrl+N  Cycle models\nShift+Tab  Thinking level\nCtrl+O  Tool details\nCtrl+T  Thinking text\nEsc  Cancel\nCtrl+D  Exit"
   end
   if cmd == "/help" then
     return table.concat(opts.commands, "  ")

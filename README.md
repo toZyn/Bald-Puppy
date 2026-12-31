@@ -106,7 +106,7 @@ Las sesiones usan JSONL v3 en `~/.pi-lua/agent/sessions` o bajo `PI_CODING_AGENT
 
 La compactación automática usa los límites declarados por el modelo y el consumo comunicado por el proveedor. Puede resumir entre tandas de herramientas. El archivo JSONL conserva los resultados anteriores. Un resumen puede omitir detalles. Reabrir una sesión recupera el historial, sin reiniciar procesos interrumpidos. El transporte aplica un límite de baja velocidad de 600 segundos a las peticiones sin plazo explícito.
 
-- `/resume`, `/tree`, `/fork`, `/thinking` y `/settings` ofrecen selección interactiva. `/scoped-models openai/*,anthropic/*` limita el ciclo de Ctrl+P. `/scoped-models all` restaura el conjunto completo.
+- `/resume`, `/tree`, `/fork`, `/thinking` y `/settings` ofrecen selección interactiva. `/scoped-models openai/*,anthropic/*` limita el ciclo de Ctrl+N. Ctrl+P abre la paleta de comandos. `/scoped-models all` restaura el conjunto completo.
 - `/export copia.jsonl` guarda las entradas y ramas. `/import copia.jsonl` admite sesiones v3 del mismo directorio. El destino debe estar libre. La exportación HTML muestra la conversación activa.
 - `/reload` vuelve a cargar los recursos y las extensiones. `/trust yes` y `/trust no` guardan la decisión para el directorio actual.
 - `/copy` usa un programa de portapapeles del sistema. `/bug` genera un enlace al formulario del repositorio. `/changelog` muestra cambios de Bald Puppy.
