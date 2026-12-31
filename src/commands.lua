@@ -5,6 +5,7 @@ M.names = {
   "/skills",
   "/search",
   "/ask",
+  "/calls",
   "/reload",
   "/trust",
   "/changelog",
@@ -33,6 +34,9 @@ M.names = {
 function M.run(line, opts, app, session, reset, prompt, images)
   local cmd, rest = line:match("^(/[%w_-]+)%s*(.*)$")
   local runtime = opts.runtime
+  if cmd == "/calls" then
+    return require("calls").inspect(app.state.messages, rest)
+  end
   if cmd == "/ask" then
     if not opts.ask or not opts.selected.ask_user then
       return "Use an interactive terminal with ask_user enabled."

@@ -76,16 +76,20 @@ bald-puppy --help
 
 Assistant replies support headings, bold, emphasis, strikethrough, inline and fenced code, quotes, lists, task markers, links and simple pipe tables. Tables use labeled rows to fit narrow terminals. Tagged thinking is filtered from the transcript view. Unmarked text cannot be reliably distinguished from a final answer. Display filtering does not redact session files.
 
-The puppy stays in the conversation header and reacts to typing, tool execution, search, questions and inactivity. Very small terminals use a compact header. Adjacent successful calls to the same tool share a summary. Successful edits include a red and green preview. Ctrl+O expands details. The streaming parser stops repeated long prose paragraphs and displays a warning.
+The puppy stays in the conversation header and reacts to the agent writing, running tools, searching, waiting for an answer and resting. Typing in the editor leaves the puppy alone. Very small terminals use a compact header. Each reply ends with one tool summary when applicable, followed by a divider. The header shows the selected model, enabled tool count, session call count and agent status. Successful edits include a red and green preview. Ctrl+O expands details. The streaming parser stops repeated long prose paragraphs and displays a warning.
 
 Use `/motion` to toggle animation or start with `NO_MOTION=1 bald-puppy`. Set `NO_COLOR=1` for monochrome output.
+
+### Inspecting tool calls
+
+Use `/calls` for the latest request, `/calls 2` for its second call, `/calls write` to filter by tool, or `/calls all` for the active session branch. The panel displays stored arguments, results, IDs, timing, status and available metadata. Page Up and Page Down scroll. Esc closes the panel. Tool output can contain sensitive data. Images are labeled by type and any output already truncated by a tool stays truncated.
 
 ### Commands
 
 | Task | Commands |
 | --- | --- |
 | Account and models | `/login`, `/logout`, `/model`, `/llama`, `/thinking`, `/scoped-models` |
-| Workspace | `/trust`, `/reload`, `/settings`, `/skills`, `/mcp`, `/search`, `/ask` |
+| Workspace | `/trust`, `/reload`, `/settings`, `/skills`, `/mcp`, `/calls`, `/search`, `/ask` |
 | Conversation | `/new`, `/name`, `/session`, `/resume`, `/tree`, `/fork`, `/clone`, `/compact` |
 | Transfer | `/copy`, `/export`, `/import`, `/share` |
 | Interface | `/help`, `/hotkeys`, `/motion`, `/changelog`, `/bug`, `/quit` |

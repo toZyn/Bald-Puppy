@@ -146,6 +146,7 @@ local descriptions = {
   skills = "Browse skills",
   search = "Search the public web",
   ask = "Ask me a question",
+  calls = "Inspect tool calls",
   mcp = "Inspect MCP servers",
 }
 local function keys(timeout)
@@ -193,6 +194,7 @@ local function ui(app, opts, run, initial, images)
     end
   end
   local epoch = clock(1)
+  local agentActive = false
   local activity, since, lastText = epoch, epoch, 0
   local palette, index, dismissed = false, 1, nil
   local cachedLog
@@ -249,14 +251,19 @@ local function ui(app, opts, run, initial, images)
       raw(i, color(c) .. clip(text))
     end
     local modelName = opts.pendingModel and "No model" or s.model or "No model"
-    local provider = opts.pendingModel and "Offline · /login" or opts.provider or "Offline · /login"
+
     local state = question and "waiting"
-      or (opts.searchSignal or running and status == "web_search") and "search"
-      or running and (now - lastText < 550 and "typing" or (status == "Working" or status == "Thinking") and "thinking" or "tool")
+      or (opts.searchSignal or agentActive and status == "web_search") and "search"
+      or agentActive and (now - lastText < 550 and "typing" or (status == "Working" or status == "Thinking") and "thinking" or "tool")
       or s.errorMessage and "error"
-      or input ~= "" and "typing"
       or now - activity > 30000 and "sleep"
       or "idle"
+    local entryCount = #app.sessionManager:getEntries()
+    if statLog ~= s.messages or statCount ~= #s.messages or statEntries ~= entryCount then
+      statEntries = entryCount
+      stat = opts.runtime.command({ type = "get_session_stats" })
+      statLog, statCount = s.messages, #s.messages
+    end
     local header = 0
     local label = ({
       waiting = "Your input",
@@ -272,8 +279,14 @@ local function ui(app, opts, run, initial, images)
       if w >= 28 and h >= 15 then
         local art = mascot(state, phase, rgb)
         header = #art
-        local cwd = opts.resources.cwd
-        local info = { "Bald Puppy", modelName, provider, "", cwd:match("[^/]+$") or cwd, "● " .. label }
+        local info = {
+          "Bald Puppy",
+          modelName,
+          ("Tools  %d"):format(#s.tools),
+          ("Calls  %d"):format(stat.toolCalls),
+          stat.toolCalls > 0 and "/calls" or "/help",
+          "● " .. label,
+        }
         for i, line in ipairs(art) do
           raw(
             margin + i,
@@ -313,12 +326,6 @@ local function ui(app, opts, run, initial, images)
         .. color(value == "" and 81 or 252)
         .. clip(value == "" and hint or value:sub(start), w - 4)
     )
-    local entryCount = #app.sessionManager:getEntries()
-    if statLog ~= s.messages or statCount ~= #s.messages or statEntries ~= entryCount then
-      statEntries = entryCount
-      stat = opts.runtime.command({ type = "get_session_stats" })
-      statLog, statCount = s.messages, #s.messages
-    end
     local model = opts.runtime.model()
     local limit = model.contextWindow
     local count = 0
@@ -331,9 +338,12 @@ local function ui(app, opts, run, initial, images)
       end
     end
     local details = limit and limit > 0 and ("%d / %d (%.1f%%)"):format(count, limit, 100 * count / limit)
-      or modelName
+      or "Ctrl+P  Commands"
     if w >= 64 then
-      details = modelName .. " · " .. details .. " · " .. (stat.sessionId or ""):sub(1, 8)
+      details = (limit and limit > 0 and "Context  " or "")
+        .. details
+        .. "   ·   Reasoning  "
+        .. (s.thinkingLevel or "off")
     end
     if opts.pendingModel then
       details = "Offline · /login"
@@ -348,7 +358,7 @@ local function ui(app, opts, run, initial, images)
       table.insert(statuses, v)
     end
     local summary = notice ~= "" and notice or table.concat(statuses, " ")
-    if running then
+    if agentActive or opts.searchSignal then
       local spin = motion and ({ "◐", "◓", "◑", "◒" })[phase % 4 + 1] or "●"
       local label = opts.searchSignal and "Searching the web"
         or state == "thinking" and "Thinking"
@@ -457,16 +467,16 @@ local function ui(app, opts, run, initial, images)
         add("✎ Bald Puppy", 81)
         log[#log].speaker = "assistant"
       elseif m.role == "toolResult" then
+        if m.toolCallId then
+          completed[m.toolCallId] = m
+        end
+        log[#log + 1] = { tool = m.toolName, failed = m.isError }
         local ok, custom =
           pcall(opts.renderTool, m.toolName, "renderResult", m, { expanded = expanded, isPartial = false })
         if ok and type(custom) == "string" then
           add(custom, 246)
           return
         end
-        if m.toolCallId then
-          completed[m.toolCallId] = m
-        end
-        log[#log + 1] = { nil, m.isError and 203 or 245, tool = m.toolName, failed = m.isError, count = 1 }
         if not expanded and not m.isError then
           return
         end
@@ -516,6 +526,7 @@ local function ui(app, opts, run, initial, images)
       and cachedLog.h == h
       and cachedLog.messages == s.messages
       and cachedLog.count == #s.messages
+      and cachedLog.active == agentActive
       and cachedLog.panel == panel
       and cachedLog.expanded == expanded
       and cachedLog.thinking == thinking
@@ -524,80 +535,78 @@ local function ui(app, opts, run, initial, images)
     then
       log = cachedLog.lines
     else
-      -- Render only the visible tail, plus the requested scrollback.
-      local groups, used = {}, 0
-      if s.streamingMessage then
-        render(s.streamingMessage)
-      end
-      for i = #s.messages, 1, -1 do
-        if used + #log >= top + scroll then
-          break
+      if panel then
+        add(panel, 246)
+      else
+        -- Keep response boundaries intact when walking backward from the viewport.
+        local groups, used = {}, 0
+        if s.streamingMessage then
+          render(s.streamingMessage)
         end
-        groups[#groups + 1] = log
-        used = used + #log
-        log = {}
-        render(s.messages[i])
-      end
-      if used + #log == 0 and not s.streamingMessage then
-        add("", 245)
-        add("What would you like to build?", 81)
-        if available >= 5 then
+        for i = #s.messages, 1, -1 do
+          if used + #log >= top + scroll and s.messages[i + 1] and s.messages[i + 1].role == "user" then
+            break
+          end
+          groups[#groups + 1] = log
+          used = used + #log
+          log = {}
+          render(s.messages[i])
+        end
+        if used + #log == 0 and not s.streamingMessage then
           add("", 245)
-          add("/model   Select model", 252)
-          add("/help    Browse commands", 245)
-        end
-      end
-      -- A user message and its answer each get one divider. Tool rounds remain inside the answer.
-      local rows, speaker = {}, nil
-      local function heading(who)
-        if #rows > 0 then
-          rows[#rows + 1] = { "", 245 }
-        end
-        rows[#rows + 1] = { ("─"):rep(w - 4), 240 }
-        rows[#rows + 1] = { who == "user" and "› You" or "✎ Bald Puppy", who == "user" and 245 or 81 }
-        speaker = who
-      end
-      local function append(group)
-        for _, line in ipairs(group) do
-          local prev = rows[#rows]
-          if line.speaker then
-            if line.speaker == "user" or speaker ~= line.speaker then
-              heading(line.speaker)
-            elseif prev and prev.tool then
-              rows[#rows + 1] = { "", 245 }
-            end
-          elseif line.tool then
-            if speaker ~= "assistant" then
-              heading("assistant")
-            end
-            if prev and prev.tool == line.tool and not line.failed and not prev.failed and not expanded then
-              prev.count = prev.count + 1
-            else
-              rows[#rows + 1] = line
-            end
-          else
-            rows[#rows + 1] = line
+          add("What would you like to build?", 81)
+          if available >= 5 then
+            add("", 245)
+            add("/model   Select model", 252)
+            add("/help    Browse commands", 245)
           end
         end
-      end
-      append(log)
-      for i = #groups, 1, -1 do
-        append(groups[i])
-      end
-      log = {}
-      for _, line in ipairs(rows) do
-        if line.tool then
-          local desc = line.failed and (line.tool .. " failed")
-            or line.count == 1 and (line.tool .. " completed")
-            or ("%d %s calls completed"):format(line.count, line.tool)
-          add("  ╰┈➤ " .. desc, line[2])
-        else
-          log[#log + 1] = line
-        end
-      end
-      if panel then
+        -- Fold every tool round into the same answer, even when prose separates calls.
+        local head = log
         log = {}
-        add(panel, 252)
+        local speaker, items = nil, {}
+        local function finish(complete)
+          if speaker ~= "assistant" then
+            return
+          end
+          if #items > 0 then
+            local text, failed = require("calls").summary(items)
+            for i, line in ipairs(wrap(clean(text), math.max(2, w - 10), true)) do
+              add((i == 1 and "  ╰┈➤ " or "      ") .. line, failed and 203 or 245)
+            end
+          end
+          if complete then
+            add(("─"):rep(w - 4), 240)
+          end
+          items = {}
+        end
+        local function append(group)
+          for _, line in ipairs(group) do
+            if line.speaker or line.tool then
+              local who = line.speaker or "assistant"
+              if who == "user" or speaker ~= who then
+                finish(true)
+                if #log > 0 then
+                  add("", 245)
+                end
+                speaker = who
+                add(who == "user" and "› You" or "✎ Bald Puppy", who == "user" and 245 or 81)
+              elseif line.speaker and #items > 0 and log[#log][1] ~= "✎ Bald Puppy" then
+                add("", 245)
+              end
+              if line.tool then
+                items[#items + 1] = line
+              end
+            else
+              log[#log + 1] = line
+            end
+          end
+        end
+        append(head)
+        for i = #groups, 1, -1 do
+          append(groups[i])
+        end
+        finish(not agentActive and not s.streamingMessage)
       end
       cachedLog = not s.streamingMessage
           and {
@@ -607,6 +616,7 @@ local function ui(app, opts, run, initial, images)
             messages = s.messages,
             count = #s.messages,
             panel = panel,
+            active = agentActive,
             expanded = expanded,
             thinking = thinking,
             scroll = scroll,
@@ -738,6 +748,12 @@ local function ui(app, opts, run, initial, images)
     end
     historyIndex = #history + 1
     scroll = 0
+    if text:match("^/calls$") or text:match("^/calls%s") then
+      panel = require("calls").inspect(s.messages, text:match("^/calls%s*(.-)%s*$"))
+      notice = "PgUp/PgDn · Esc close"
+      scroll = math.huge
+      return
+    end
     if running then
       local command, args = text:match("^(/[%w_-]+)%s*(.*)$")
       if opts.customCommands[command] then
@@ -882,7 +898,7 @@ local function ui(app, opts, run, initial, images)
     running, status, notice = true, "Working", ""
     draw(true)
     local ok, message = pcall(run, text, attachments)
-    running = false
+    running, agentActive = false, false
     if ok and text:match("^/fork%s") and type(message) == "string" then
       setInput(message)
       message = "Fork created"
@@ -898,7 +914,6 @@ local function ui(app, opts, run, initial, images)
     end
   end
   local function key(ch)
-    activity = clock(1)
     if question then
       if ch:match("^\27%[<") then
         return
@@ -1023,6 +1038,10 @@ local function ui(app, opts, run, initial, images)
         notice = tostring(result)
       end
     elseif ch == "\3" or ch == "\27" then
+      if panel then
+        panel, scroll = nil, 0
+        return
+      end
       if running then
         app:abort()
         if opts.searchSignal then
@@ -1191,9 +1210,13 @@ local function ui(app, opts, run, initial, images)
     poll(0)
   end
   opts.paint = function(e)
-    if e.type == "tool_execution_start" then
+    if e.type == "agent_start" then
+      agentActive, activity = true, clock(1)
+    elseif e.type == "agent_end" then
+      agentActive, activity = false, clock(1)
+    elseif e.type == "tool_execution_start" then
       status, lastText, since = e.toolName, 0, clock(1)
-    elseif e.type == "message_update" then
+    elseif e.type == "message_update" and e.assistantMessageEvent.type == "text_delta" then
       lastText = clock(1)
     elseif e.type == "tool_execution_end" then
       status = "Thinking"
