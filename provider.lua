@@ -332,6 +332,16 @@ function M.forProvider(name, custom)
       e.partial.provider = name
       update(e)
     end
+    if
+      name == "kimi-coding"
+      and not custom
+      and not options.apiKey
+      and not os.getenv("KIMI_API_KEY")
+      and not os.getenv("PI_API_KEY")
+    then
+      assert(entry and entry.baseUrl == "https://api.kimi.com/coding/v1", "Unexpected OAuth destination")
+      options.apiKey = require("oauth").access(name, signal)
+    end
     local response = stream(model, ctx, options, forward, signal)
     response.provider = name
     models.price(entry, response.usage)

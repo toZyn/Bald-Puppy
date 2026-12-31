@@ -51,6 +51,11 @@ end
 function M.attach(app, opts, getSession, replace)
   local s = app.state
   local function current()
+    for _, m in ipairs(opts.localModels or {}) do
+      if m.id == s.model and m.provider == opts.provider then
+        return m
+      end
+    end
     return models.get(opts.provider, s.model) or { id = s.model, provider = opts.provider }
   end
   local function levels()
@@ -91,7 +96,10 @@ function M.attach(app, opts, getSession, replace)
     return current()
   end
   local function available()
-    local list = models.list(nil, true)
+    local list = opts["base-url"] and {} or models.list(nil, true)
+    for _, m in ipairs(opts.localModels or {}) do
+      list[#list + 1] = m
+    end
     for _, m in ipairs(list) do
       if m.id == s.model and m.provider == opts.provider then
         return list
@@ -100,9 +108,66 @@ function M.attach(app, opts, getSession, replace)
     list[#list + 1] = current()
     return list
   end
+  local shell
   local function command(cmd)
     local k = cmd.type
     local session = getSession()
+    if k == "abort_bash" then
+      if shell then
+        shell.aborted = true
+      end
+      return
+    end
+    if k == "get_commands" then
+      local list = {}
+      for name, item in pairs(opts.resources.commands) do
+        list[#list + 1] = {
+          name = name:sub(2),
+          description = item.description,
+          source = item.source,
+          sourceInfo = { path = item.path, source = "local", scope = "temporary", origin = "top-level" },
+        }
+      end
+      for name in pairs(opts.customCommands or {}) do
+        list[#list + 1] = {
+          name = name:sub(2),
+          description = opts.descriptions[name],
+          source = "extension",
+          sourceInfo = { source = "local", scope = "temporary", origin = "top-level" },
+        }
+      end
+      return { commands = list }
+    end
+    if k == "export_html" then
+      return require("export")(session, s.messages, cmd.outputPath)
+    end
+    if k == "bash" then
+      local enabled = false
+      for _, t in ipairs(s.tools) do
+        if t.name == "bash" then
+          enabled = true
+        end
+      end
+      assert(enabled, "Bash disabled")
+      assert(not shell and not s.isStreaming, "Agent busy")
+      shell = { poll = app.options.poll, aborted = false }
+      opts.shell = shell
+      local ok, result = pcall(require("bash").run, cmd.command, shell)
+      shell, opts.shell = nil, nil
+      if not ok then
+        error(result, 0)
+      end
+      if not cmd.excludeFromContext then
+        local message = {
+          role = "user",
+          content = "Ran `" .. cmd.command .. "`\n" .. result.output,
+          timestamp = require("clock")(),
+        }
+        session.save(message)
+        s.messages[#s.messages + 1] = message
+      end
+      return result
+    end
     if k == "get_available_models" then
       return { models = available() }
     end

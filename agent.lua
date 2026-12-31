@@ -450,6 +450,7 @@ end
 local Agent = {}
 Agent.__index = Agent
 function M.new(options)
+  options = options or {}
   local state = copy(options.initialState)
   state.messages, state.tools = copy(state.messages), copy(state.tools)
   if
@@ -556,6 +557,7 @@ function Agent:_run(prompts, skip)
   end
   self.signal = { aborted = false, poll = cfg.poll }
   s.isStreaming, s.errorMessage = true, nil
+  local notifying = false
   local function emit(e)
     if e.type == "message_end" then
       s.messages[#s.messages + 1] = e.message
@@ -568,11 +570,11 @@ function Agent:_run(prompts, skip)
       s.pendingToolCalls[e.toolCallId] = nil
     elseif e.type == "turn_end" then
       s.errorMessage = e.message.errorMessage
-    elseif e.type == "agent_end" then
-      s.isStreaming = false
     end
     for _, fn in ipairs(copy(self.listeners)) do
+      notifying = true
       fn(e, self.signal)
+      notifying = false
     end
   end
   local context = { messages = s.messages, tools = s.tools }
@@ -582,6 +584,34 @@ function Agent:_run(prompts, skip)
     end
     return M.runAgentLoopContinue(context, cfg, emit, self.signal)
   end)
+  if not ok and not notifying then
+    local model = type(s.model) == "table" and s.model or { id = s.model }
+    local failure = {
+      role = "assistant",
+      content = { { type = "text", text = "" } },
+      api = model.api,
+      provider = model.provider,
+      model = model.id,
+      timestamp = clock(),
+      stopReason = self.signal.aborted and "aborted" or "error",
+      errorMessage = tostring(result),
+      usage = {
+        input = 0,
+        output = 0,
+        cacheRead = 0,
+        cacheWrite = 0,
+        totalTokens = 0,
+        cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0, total = 0 },
+      },
+    }
+    ok, result = pcall(function()
+      emit({ type = "message_start", message = failure })
+      emit({ type = "message_end", message = failure })
+      emit({ type = "turn_end", message = failure, toolResults = {} })
+      emit({ type = "agent_end", messages = { failure } })
+      return { failure }
+    end)
+  end
   self.signal, s.isStreaming, s.streamingMessage, s.pendingToolCalls = nil, false, nil, {}
   if not ok then
     s.errorMessage = tostring(result)
@@ -601,6 +631,7 @@ function Agent:prompt(input, images)
   return self:_run(input.role and { input } or input)
 end
 function Agent:reset()
+  assert(not self.signal, "Agent is already processing. Wait for completion before resetting.")
   local s = self.state
   local prompt
   for _, m in ipairs(s.messages) do
@@ -614,7 +645,16 @@ function Agent:reset()
   self:clearAllQueues()
 end
 function Agent:continue()
+  assert(not self.signal, "Agent is already processing. Wait for completion before continuing.")
   local messages = self.state.messages
+  local hasMessage = false
+  for _, message in ipairs(messages) do
+    if message.role ~= "system" then
+      hasMessage = true
+      break
+    end
+  end
+  assert(hasMessage, "No messages to continue from")
   if messages[#messages] and messages[#messages].role == "assistant" then
     local queued = drain(self.steering, self.options.steeringMode)
     if #queued > 0 then
@@ -624,6 +664,7 @@ function Agent:continue()
     if #queued > 0 then
       return self:_run(queued)
     end
+    error("Cannot continue from message role: assistant", 2)
   end
   return self:_run()
 end

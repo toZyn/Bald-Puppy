@@ -61,24 +61,25 @@ for _, m in ipairs({ anthropic, responses }) do
   end
 end
 print("provider fixtures ok")
-local gem = stream(
-  "google",
+local gem = stream("google", {
   {
-    {
-      candidates = {
-        {
-          content = {
-            parts = { { text = "why", thought = true }, { text = "answer" }, {
+    candidates = {
+      {
+        content = {
+          parts = {
+            { text = "why", thought = true },
+            { text = "answer" },
+            {
               functionCall = { name = "read", args = { path = "a" } },
-            } },
+            },
           },
-          finishReason = "STOP",
         },
+        finishReason = "STOP",
       },
-      usageMetadata = { promptTokenCount = 8, candidatesTokenCount = 3, cachedContentTokenCount = 2 },
     },
-  }
-)
+    usageMetadata = { promptTokenCount = 8, candidatesTokenCount = 3, cachedContentTokenCount = 2 },
+  },
+})
 assert(
   gem.content[1].thinking == "why"
     and gem.content[2].text == "answer"

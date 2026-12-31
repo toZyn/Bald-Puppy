@@ -58,15 +58,12 @@ function anthropic.request(model, ctx)
             { type = "image", source = { type = "base64", media_type = b.mimeType, data = b.data } }
         end
       end
-      add(
-        "user",
-        {
-          type = "tool_result",
-          tool_use_id = m.toolCallId,
-          is_error = m.isError,
-          content = #result == 1 and text(m) or result,
-        }
-      )
+      add("user", {
+        type = "tool_result",
+        tool_use_id = m.toolCallId,
+        is_error = m.isError,
+        content = #result == 1 and text(m) or result,
+      })
     elseif m.role ~= "system" then
       for _, b in ipairs(blocks(m)) do
         if b.type == "text" and b.text ~= "" then

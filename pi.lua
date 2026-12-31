@@ -8,24 +8,34 @@ local provider = require("provider")
 local registry = require("tools")
 local openSession = require("session")
 local models = require("models")
+local resources = require("resources")
 
 local help = [[
 pi [options] [prompt]
   -p, --print              Run one prompt
   --mode text|json|rpc     Text, JSONL events or RPC on stdin
-  --provider NAME          ollama, openai, openai-responses, anthropic
+  --provider NAME          ollama, llama.cpp, openai, openai-responses, anthropic, google
   --model NAME             Model ID or PI_MODEL
   --list-models [SEARCH]   List chat models from the Pi catalog
   --thinking LEVEL         Select reasoning effort
   --no-retry               Disable transport retries
   --no-auto-compact        Disable automatic context summaries
+  --login kimi-coding      Authorize this computer via device code
+  --logout kimi-coding     Remove the saved device grant
   --base-url URL           Local or HTTPS API base
-  --tools LIST             Comma-separated read,bash,edit,write,ls,find,grep
+  --tools LIST             Comma-separated read,bash,edit,write,ls,find,grep,tool_search,codemode
   --no-tools               Disable tools
   --session FILE           Create or resume a JSONL session
   -c, --continue           Resume latest session for this directory
   --no-session             Use memory only
   --system-prompt TEXT     Set the initial instructions
+  --append-system-prompt TEXT
+  --trust-project          Load local .pi settings, prompts, skills and AGENTS.md
+  --no-context-files       Ignore project and user context files
+  --skill FILE             Add a Lua agent skill from SKILL.md
+  --prompt-template FILE   Add a Markdown prompt
+  --no-skills              Disable skill discovery
+  --no-prompt-templates    Disable prompt discovery
   -e, --extension FILE     Load a trusted Lua extension
   --max-turns N            Limit model requests per prompt
   -h, --help               Show this help
@@ -47,16 +57,33 @@ local flags = {
   thinking = true,
   ["base-url"] = true,
   ["system-prompt"] = true,
+  ["append-system-prompt"] = true,
   ["max-turns"] = true,
 }
 local function main()
   local i, words, plugins = 1, {}, {}
   local images = {}
+  opts.skillPaths, opts.promptPaths = {}, {}
+  local explicit = {}
+
   while i <= #arg do
     local a = arg[i]
     local key = a:match("^%-%-(.+)$")
     if a == "-h" or a == "--help" then
       print(help)
+      return
+    end
+    if a == "--login" or a == "--logout" then
+      local name = assert(arg[i + 1], "Expected provider name")
+      if a == "--logout" then
+        require("oauth").logout(name)
+        print("Logged out")
+      else
+        require("oauth").login(name, function(url, code)
+          io.stderr:write("Open ", url, " and enter ", code, " to authorize this computer.\n")
+        end)
+        print("Login complete")
+      end
       return
     end
     if a == "--list-models" then
@@ -69,6 +96,18 @@ local function main()
         print(m.provider, m.id, m.contextWindow, m.maxTokens, m.reasoning)
       end
       return
+    elseif a == "--trust-project" then
+      opts.trust = true
+    elseif a == "--no-context-files" then
+      opts.noContext = true
+    elseif a == "--no-skills" then
+      opts.noSkills = true
+    elseif a == "--no-prompt-templates" then
+      opts.noPrompts = true
+    elseif a == "--prompt-template" or a == "--skill" then
+      i = i + 1
+      local paths = a == "--skill" and opts.skillPaths or opts.promptPaths
+      paths[#paths + 1] = assert(arg[i], "Missing resource path")
     elseif a == "--no-retry" then
       opts.noRetry = true
     elseif a == "--no-auto-compact" then
@@ -77,6 +116,7 @@ local function main()
       opts.print = true
     elseif a == "--no-tools" then
       opts.tools = ""
+      explicit.tools = true
     elseif a == "--no-session" then
       opts.session = false
     elseif a == "-c" or a == "--continue" then
@@ -87,6 +127,7 @@ local function main()
     elseif flags[key] then
       i = i + 1
       opts[key] = assert(arg[i], "Missing value for " .. a)
+      explicit[key] = true
     elseif a == "--" then
       for j = i + 1, #arg do
         words[#words + 1] = arg[j]
@@ -106,6 +147,37 @@ local function main()
     end
     i = i + 1
   end
+  local settings = resources.settings(opts.trust)
+  if not explicit.provider and not os.getenv("PI_PROVIDER") then
+    opts.provider = settings.defaultProvider or opts.provider
+  end
+  opts.model = opts.model or settings.defaultModel
+  opts.thinking = opts.thinking or settings.defaultThinkingLevel
+  local retry = settings.retry or {}
+  if not explicit.tools and type(settings.defaultTools) == "table" then
+    opts.tools = table.concat(settings.defaultTools, ",")
+  end
+  if settings.compaction and settings.compaction.enabled == false then
+    opts.autoCompact = false
+  end
+  if retry.enabled == false then
+    opts.noRetry = true
+  end
+  if opts.provider == "llama.cpp" or (opts.provider == "ollama" and not opts.model) then
+    opts.localModels = require("local_models").list(opts.provider, opts["base-url"])
+    if not opts.model and #opts.localModels > 0 then
+      opts.model = opts.localModels[1].id
+    end
+  end
+  if not opts.model then
+    local available = models.list(nil, true)
+    for _, model in ipairs(available) do
+      if model.provider == opts.provider then
+        opts.model = model.id
+        break
+      end
+    end
+  end
   assert(opts.model and opts.model ~= "", "Set PI_MODEL or --model")
   assert(opts.mode == "text" or opts.mode == "json" or opts.mode == "rpc", "Invalid output mode")
   local max = tonumber(opts["max-turns"] or math.huge)
@@ -114,19 +186,26 @@ local function main()
   for name in opts.tools:gmatch("[^,]+") do
     assert(not seen[name], "Duplicate tool " .. name)
     seen[name] = true
-    tools[#tools + 1] = assert(registry[name], "Unknown tool " .. name)
+    if registry[name] then
+      tools[#tools + 1] = registry[name]
+    end
+  end
+  opts.selected = seen
+  opts.explicitTools = explicit.tools
+  if not explicit.tools and settings.codemode and settings.codemode.mode == "on" then
+    seen.codemode = true
   end
   models.resolve(opts.provider, opts.model, opts["base-url"])
   local stream = provider.forProvider(opts.provider, opts["base-url"])
   local session = openSession(opts.session, opts.resume)
   opts.session = session.path or nil
+  local res = resources.load(opts)
   local history = session.history
   if #history == 0 then
     history[1] = {
       role = "system",
       timestamp = clock(),
-      content = opts["system-prompt"]
-        or "You are a coding assistant. Use available tools to inspect files before modifying them. Verify changes and report results concisely.",
+      content = resources.system(opts, tools, res),
     }
     session.save(history[1])
   end
@@ -135,7 +214,11 @@ local function main()
   local app = agent.new({
     model = opts.model,
     streamFn = stream,
-    maxRetries = opts.noRetry and 0 or 3,
+    maxRetries = opts.noRetry and 0 or retry.maxRetries or 3,
+    baseDelayMs = retry.baseDelayMs,
+    maxRetryDelayMs = retry.provider and retry.provider.maxRetryDelayMs,
+    steeringMode = settings.steeringMode,
+    followUpMode = settings.followUpMode,
     onRetry = function(attempt, delay, reason)
       opts.retrying = true
       if opts.mode == "text" then
@@ -145,7 +228,7 @@ local function main()
           wire.encode({
             type = "auto_retry_start",
             attempt = attempt,
-            maxAttempts = 3,
+            maxAttempts = retry.maxRetries or 3,
             delayMs = delay,
             errorMessage = reason,
           }),
@@ -186,16 +269,26 @@ local function main()
     runtime.command({ type = "set_thinking_level", level = opts.thinking })
   end
   local commands = require("commands")
-  opts.commands, opts.customCommands = commands.names, {}
-  function app:registerCommand(name, handler)
-    assert(name:match("^[%w_-]+$") and type(handler) == "function", "Invalid command")
-    opts.customCommands["/" .. name] = handler
-    table.insert(opts.commands, "/" .. name)
+  opts.commands, opts.customCommands, opts.descriptions, opts.resources = commands.names, {}, {}, res
+  for key in pairs(res.commands) do
+    opts.commands[#opts.commands + 1] = key
   end
+  local extensions = require("extensions").attach(app, opts, function()
+    return session
+  end)
+  opts.extensions = extensions
   for _, path in ipairs(plugins) do
     local init = assert(loadfile(path))()
     assert(type(init) == "function", "Expected extension initializer")
     init(app)
+  end
+  extensions.start()
+  local available = {}
+  for _, tool in ipairs(app:getAllTools()) do
+    available[tool.name] = true
+  end
+  for name in pairs(seen) do
+    assert(available[name], "Unknown tool " .. name)
   end
   app:subscribe(function(e)
     if e.type == "message_end" then
@@ -216,28 +309,83 @@ local function main()
   end)
   local function prompt(input, images)
     turns = 0
-    if opts.autoCompact then
-      local window = runtime.model().contextWindow
-      if window then
-        local estimate = math.ceil(#input / 3)
-        local users = 0
-        for _, m in ipairs(app.state.messages) do
-          if m.role == "user" then
-            users = users + 1
+    local command, args = input:match("^(/[%w_%-]+)%s*(.*)$")
+    if opts.customCommands[command] then
+      local result = opts.customCommands[command](args, app)
+      if result and opts.mode == "text" and not opts.paint then
+        print(result)
+      end
+      return result
+    end
+    local change = extensions.fire({
+      type = "input",
+      text = input,
+      images = images,
+      source = opts.mode == "rpc" and "rpc" or "interactive",
+    })
+    if change and change.action == "handled" then
+      if change.message and opts.mode == "text" and not opts.paint then
+        print(change.message)
+      end
+      return change.message
+    end
+    if change and change.action == "transform" then
+      input = change.text
+      images = change.images or images
+    end
+    input = resources.transform(input, res)
+    local first = app.state.messages[1]
+    local before = extensions.fire({
+      type = "before_agent_start",
+      prompt = input,
+      images = images,
+      systemPrompt = first and first.content or "",
+    })
+    local transform = app.options.transformContext
+    local ok, err = pcall(function()
+      app.options.transformContext = function(messages, signal)
+        if before and before.systemPrompt and messages[1] and messages[1].role == "system" then
+          local replacement = {}
+          for k, v in pairs(messages[1]) do
+            replacement[k] = v
           end
-          if m.usage and (m.usage.totalTokens or 0) > 0 then
-            estimate = m.usage.totalTokens + math.ceil(#input / 3)
-          else
-            estimate = estimate + math.ceil(#wire.encode(m) / 3)
-          end
+          replacement.content = before.systemPrompt
+          messages[1] = replacement
         end
-        if users >= 2 and estimate >= window - math.min(16384, math.floor(window / 4)) then
-          require("compact")(app, session)
+        if transform then
+          messages = transform(messages, signal)
+        end
+        local result = extensions.fire({ type = "context", messages = messages })
+        return result and result.messages or messages
+      end
+      if opts.autoCompact then
+        local window = runtime.model().contextWindow
+        if window then
+          local estimate = math.ceil(#input / 3)
+          local users = 0
+          for _, m in ipairs(app.state.messages) do
+            if m.role == "user" then
+              users = users + 1
+            end
+            if m.usage and (m.usage.totalTokens or 0) > 0 then
+              estimate = m.usage.totalTokens + math.ceil(#input / 3)
+            else
+              estimate = estimate + math.ceil(#wire.encode(m) / 3)
+            end
+          end
+          if users >= 2 and estimate >= window - math.min(16384, math.floor(window / 4)) then
+            require("compact")(app, session)
+          end
         end
       end
-    end
-    app:prompt(input, images)
+      app:prompt(input, images)
+    end)
+    app.options.transformContext = transform
     opts.retrying = false
+    extensions.fire({ type = "agent_settled" })
+    if not ok then
+      error(err, 0)
+    end
     if opts.mode == "text" and not opts.paint then
       print()
     end
@@ -256,6 +404,7 @@ local function main()
     require("rpc")(app, opts, prompt, reset, function()
       return session
     end)
+    extensions.fire({ type = "session_shutdown" })
     if session then
       session.close()
     end
@@ -295,6 +444,7 @@ local function main()
     assert(initial and (#initial > 0 or #images > 0), "Expected prompt")
     prompt(initial, images)
   end
+  extensions.fire({ type = "session_shutdown" })
   if session then
     session.close()
   end

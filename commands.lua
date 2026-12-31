@@ -2,6 +2,7 @@ local compact = require("compact")
 local M = {}
 M.names = {
   "/help",
+  "/export",
   "/new",
   "/session",
   "/compact",
@@ -18,6 +19,13 @@ M.names = {
 function M.run(line, opts, app, session, reset, prompt, images)
   local cmd, rest = line:match("^(/[%w_-]+)%s*(.*)$")
   local runtime = opts.runtime
+  if cmd == "/export" then
+    return runtime.command({ type = "export_html", outputPath = rest ~= "" and rest or nil }).path
+  end
+  if line:sub(1, 1) == "!" then
+    local exclude = line:sub(1, 2) == "!!"
+    return runtime.command({ type = "bash", command = line:sub(exclude and 3 or 2), excludeFromContext = exclude }).output
+  end
   if cmd == "/help" then
     return table.concat(opts.commands, "  ")
   end

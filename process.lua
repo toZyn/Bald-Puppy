@@ -3,6 +3,8 @@
 local ffi = require("ffi")
 require("posix")
 ffi.cdef([[
+int socketpair(int,int,int,int*);
+long send(int,const char*,size_t,int);
 int pipe2(int *fds,int flags);
 int fcntl(int fd,int cmd,...);
 long read(int fd,void *buf,unsigned long count);
@@ -31,17 +33,30 @@ local function pause(signal)
     C.usleep(3000)
   end
 end
-local function spawn(cmd, signal, merge)
+local function spawn(cmd, signal, merge, duplex)
   local fds = ffi.new("int[2]")
   assert(C.pipe2(fds, 524288) == 0, "pipe failed")
   local input, output = fds[0], fds[1]
+  local sockets = ffi.new("int[2]")
+  if duplex and C.socketpair(1, 524289, 0, sockets) ~= 0 then
+    C.close(input)
+    C.close(output)
+    error("socketpair failed")
+  end
+  local actions, attr = ffi.new("long[128]"), ffi.new("long[128]")
+  local function connect()
+    if duplex then
+      return C.fcntl(sockets[0], 4, ffi.new("int", 2048)) == 0
+        and C.posix_spawn_file_actions_adddup2(actions, sockets[1], 0) == 0
+    end
+    return C.posix_spawn_file_actions_addopen(actions, 0, "/dev/null", 0, 0) == 0
+  end
   local pid = ffi.new("int[1]")
   -- Opaque glibc spawn structures, overallocated with native alignment.
-  local actions, attr = ffi.new("long[128]"), ffi.new("long[128]")
   local argv = ffi.new("const char *[4]", { "/bin/sh", "-c", cmd, nil })
   local ok = C.fcntl(input, 4, ffi.new("int", 2048)) == 0
     and C.posix_spawn_file_actions_init(actions) == 0
-    and C.posix_spawn_file_actions_addopen(actions, 0, "/dev/null", 0, 0) == 0
+    and connect()
     and C.posix_spawn_file_actions_adddup2(actions, output, 1) == 0
     and (not merge or C.posix_spawn_file_actions_adddup2(actions, output, 2) == 0)
     and C.posix_spawnattr_init(attr) == 0
@@ -51,7 +66,13 @@ local function spawn(cmd, signal, merge)
   C.posix_spawn_file_actions_destroy(actions)
   C.posix_spawnattr_destroy(attr)
   C.close(output)
+  if duplex then
+    C.close(sockets[1])
+  end
   if not ok then
+    if duplex then
+      C.close(sockets[0])
+    end
     C.close(input)
     error("Cannot launch child process")
   end
@@ -62,6 +83,9 @@ local function spawn(cmd, signal, merge)
       return code
     end
     done = true
+    if duplex then
+      C.close(sockets[0])
+    end
     C.close(input)
     if cancel then
       C.kill(-pid[0], 9)
@@ -121,6 +145,25 @@ local function spawn(cmd, signal, merge)
       end
     end
   end
-  return { chunk = chunk, line = line, close = close }
+  local function send(text)
+    assert(duplex and not done, "Process is not writable")
+    local pos = 0
+    while pos < #text do
+      if signal and signal.aborted then
+        close(true)
+        error("Operation aborted")
+      end
+      local n = C.send(sockets[0], text:sub(pos + 1), #text - pos, 16384)
+      if n > 0 then
+        pos = pos + tonumber(n)
+      elseif ffi.errno() == 11 or ffi.errno() == 4 then
+        pause(signal)
+      else
+        close(true)
+        error("Child closed input")
+      end
+    end
+  end
+  return { chunk = chunk, line = line, close = close, send = send }
 end
 return spawn

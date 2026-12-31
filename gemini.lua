@@ -107,15 +107,12 @@ function M.packet(p, state)
     elseif b.functionCall then
       state.index = (state.index or 0) + 1
       delta.tool_calls = delta.tool_calls or {}
-      table.insert(
-        delta.tool_calls,
-        {
-          index = state.index - 1,
-          id = b.functionCall.id,
-          thoughtSignature = b.thoughtSignature,
-          ["function"] = { name = b.functionCall.name, arguments = b.functionCall.args or {} },
-        }
-      )
+      table.insert(delta.tool_calls, {
+        index = state.index - 1,
+        id = b.functionCall.id,
+        thoughtSignature = b.thoughtSignature,
+        ["function"] = { name = b.functionCall.name, arguments = b.functionCall.args or {} },
+      })
     end
   end
   local why = choice.finishReason

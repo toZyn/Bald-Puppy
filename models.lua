@@ -72,7 +72,7 @@ end
 function M.list(query, available)
   local out = {}
   for provider, env in pairs(sources) do
-    if not available or os.getenv(env) then
+    if not available or os.getenv(env) or require("oauth").exists(provider) then
       for _, m in pairs(load(provider)) do
         local key = provider .. "/" .. m.id
         if not query or key:lower():find(query:lower(), 1, true) then
@@ -88,6 +88,10 @@ function M.list(query, available)
 end
 function M.resolve(name, id, custom)
   assert(type(id) == "string" and id ~= "", "Invalid model id")
+  if name == "llama.cpp" then
+    local key = custom and os.getenv("PI_API_KEY") or not custom and os.getenv("LLAMA_API_KEY")
+    return "openai", require("local_models").base(name, custom), key, nil
+  end
   local model = M.get(name, id)
   local protocol = name
   local base = custom
@@ -124,8 +128,14 @@ function M.price(model, usage)
     return
   end
   local cost = { total = 0 }
+  local prices = model.cost
+  for _, tier in ipairs(model.cost.tiers or {}) do
+    if (usage.input or 0) + (usage.cacheRead or 0) + (usage.cacheWrite or 0) > tier.inputTokensAbove then
+      prices = tier
+    end
+  end
   for _, field in ipairs({ "input", "output", "cacheRead", "cacheWrite" }) do
-    cost[field] = (model.cost[field] or 0) * (usage[field] or 0) / 1000000
+    cost[field] = (prices[field] or model.cost[field] or 0) * (usage[field] or 0) / 1000000
     cost.total = cost.total + cost[field]
   end
   usage.cost = cost

@@ -154,20 +154,12 @@ add("edit", "Apply unique, exact, non-overlapping replacements in one file.", {
     items = object({ oldText = nonempty, newText = str }, { "oldText", "newText" }),
   },
 }, { "path", "edits" }, edit)
-add(
-  "bash",
-  "Run a Bash command. Optional timeout in seconds.",
-  { command = nonempty, timeout = count },
-  { "command" },
-  function(a, signal)
-    return run(
-      (a.timeout and "timeout -k 2 " .. a.timeout .. " " or "") .. "bash -c " .. quote(a.command),
-      2000,
-      false,
-      signal
-    )
-  end
-)
+registry.bash = {
+  name = "bash",
+  description = "Run a Bash command. Optional timeout in seconds.",
+  parameters = object({ command = nonempty, timeout = count }, { "command" }),
+  execute = require("bash").execute,
+}
 add("ls", "List directory entries.", { path = nonempty, limit = count }, nil, function(a, signal)
   return run("ls -1Ap -- " .. quote(a.path or "."), a.limit or 500, true, signal)
 end)

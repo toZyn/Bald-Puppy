@@ -327,6 +327,9 @@ local function ui(app, opts, run, initial, images)
     elseif ch == "\3" or ch == "\27" then
       if running then
         app:abort()
+        if opts.shell then
+          opts.shell.aborted = true
+        end
         app:clearAllQueues()
         status = "Cancelling"
       elseif ch == "\3" then

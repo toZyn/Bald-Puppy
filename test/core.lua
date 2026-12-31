@@ -106,3 +106,27 @@ local continuation = agent.agentLoopContinue({ messages = { user("hello") } }, {
   end,
 })
 assert(#continuation:result() == 1)
+assert(not pcall(app.continue, app))
+local failing = agent.new({
+  streamFn = function()
+    error("offline", 0)
+  end,
+})
+local trace = {}
+failing:subscribe(function(e)
+  assert(failing.state.isStreaming)
+  assert(not pcall(failing.reset, failing))
+  assert(not pcall(failing.continue, failing))
+  trace[#trace + 1] = e.type
+end)
+local failure = failing:prompt("hello")[1]
+assert(failure.stopReason == "error" and failure.errorMessage == "offline")
+assert(table.concat(trace, " "):match("message_start message_end turn_end agent_end$"))
+assert(not failing.state.isStreaming and failing.state.messages[2] == failure)
+local broken = agent.new()
+local count = 0
+broken:subscribe(function()
+  count = count + 1
+  error("listener failed")
+end)
+assert(not pcall(broken.prompt, broken, "test") and count == 1 and not broken.state.isStreaming)

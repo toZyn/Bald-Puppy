@@ -4,10 +4,10 @@ Adaptación de [Pi 1.12.0, revisión 58ac65d](https://github.com/earendil-works/
 
 ## Instalación
 
-Probado en Debian 13 x86-64 con glibc, LuaJIT 2.1 y lua-cjson. Usa curl, Bash, coreutils y ripgrep. Readline 8 permite editar la entrada e invocar el historial de la terminal. El código de ejecución y las pruebas están escritos en Lua.
+Probado en Debian 13 x86-64 con glibc, LuaJIT 2.1 y lua-cjson. LuaJIT accede a libcurl, libunistring y la terminal mediante FFI. Las extensiones se ejecutan en LuaJIT y no requieren Node.js. El código de ejecución y las pruebas están escritos en Lua.
 
 ```sh
-sudo apt install luajit lua-cjson curl bash coreutils ripgrep libreadline8t64 make
+sudo apt install luajit lua-cjson libcurl4t64 libunistring5 bash coreutils ripgrep util-linux findutils make
 make test
 make install
 export PATH="$HOME/.local/bin:$PATH"
@@ -38,6 +38,8 @@ pi-lua --tools read,grep,find,ls
 | ollama | /api/chat en localhost:11434 | Ninguna | Eventos simulados |
 | openai | Chat Completions | OPENAI_API_KEY | Inferencia local con llama.cpp |
 | openai-responses | Responses | OPENAI_API_KEY | Eventos simulados |
+| llama.cpp | /v1/chat/completions | LLAMA_API_KEY | Inferencia y lectura de archivo con Qwen2.5 |
+| google | Gemini | GEMINI_API_KEY | Eventos simulados |
 | anthropic | Messages | ANTHROPIC_API_KEY | Eventos simulados |
 
 `PI_PROVIDER` y `PI_MODEL` fijan valores por defecto. Para un servidor compatible pasa `--base-url` con la raíz de la API. Si usas una URL personalizada con los adaptadores de OpenAI o Anthropic, solo se envía la clave de `PI_API_KEY`. La conexión exige HTTPS salvo localhost y 127.0.0.1 con puerto.
@@ -45,6 +47,17 @@ pi-lua --tools read,grep,find,ls
 ```sh
 pi-lua --provider openai --base-url http://127.0.0.1:8080/v1 --model local --tools read
 ```
+
+Con llama.cpp puedes omitir el modelo si el servidor lo anuncia. El programa consulta el catálogo local del servidor al iniciar.
+
+```sh
+pi-lua --provider llama.cpp --base-url http://127.0.0.1:18081 --tools read --no-session -p 'Lee dato.txt'
+pi-lua --list-models
+```
+
+El catálogo incluido contiene metadatos de modelos y precios. La presencia de un modelo no garantiza acceso ni compatibilidad con todas las opciones. Los precios pueden cambiar. Usa `--no-retry` y `--no-auto-compact` para desactivar los reintentos de transporte y la compactación automática.
+
+`--login kimi-coding` inicia la autorización por código de dispositivo. Los datos de acceso quedan en texto claro con permisos 0600 en `~/.pi-lua-auth`. Usa `--logout kimi-coding` para eliminar el registro local. Las pruebas de autorización usan respuestas simuladas.
 
 ### Historial
 
@@ -89,8 +102,14 @@ for e in events do print(e.type) end
 local messages=events:result()
 ```
 
+## Recursos y herramientas
+
+La configuración de usuario reside en `~/.pi-lua/agent`. Usa `--trust-project` únicamente en proyectos de confianza. Permite leer configuración, instrucciones, plantillas y habilidades locales. Los servidores MCP configurados pueden ejecutar procesos con tus permisos. Desactivar las herramientas del modelo no aísla extensiones ni servidores.
+
+Los ejemplos instalados residen en `$PREFIX/lib/pi-lua/examples/extensions`. Desde el repositorio puedes probar `luajit pi.lua -e examples/extensions/hello.lua --tools hello`. Las extensiones pueden registrar comandos, herramientas y manejadores de eventos. `tool_search` permite descubrir y activar herramientas diferidas. `codemode` ejecuta Lua en un proceso con recursos limitados y permite invocar herramientas. No es una barrera de seguridad. Actívalos explícitamente con `--tools read,tool_search,codemode` si confías en las herramientas disponibles.
+
 ## Cobertura y límites
 
-`make test` ejecuta seis archivos de pruebas sin servicios externos, con JIT activado y desactivado. Las cinco trazas de test/events.txt se obtuvieron del bucle TypeScript con respuestas simuladas. Comparan orden de eventos, roles y errores. El resto comprueba adaptadores con datos sintéticos, herramientas en archivos temporales, concurrencia, cancelación, sesiones, resúmenes, colas y RPC. `make bench` mide CPU de 100 000 turnos sin inferencia ni red.
+`make test` ejecuta las pruebas sin servicios externos con JIT activado y desactivado. Incluye cinco trazas del agente original con respuestas simuladas y 288 casos del editor. Comprueba transporte HTTP local, cancelación, sesiones, RPC, terminal, extensiones y MCP por entrada y salida estándar. `make bench` mide CPU de 100 000 turnos sin inferencia ni red.
 
-La terminal usa Readline y carece de la interfaz visual completa de Pi. Faltan proveedores, OAuth, proxy, compatibilidad con extensiones TypeScript, catálogo y precios de modelos, manejo completo de imágenes y razonamiento, reintentos y compactación automática. RPC y las sesiones cubren un subconjunto del protocolo. La validación de esquemas cubre los campos de las herramientas incluidas. Las ediciones requieren coincidencias literales. Los procesos externos se solapan mediante corrutinas. Las operaciones de archivo síncronas aún pueden bloquear la ejecución. La implementación usa interfaces de Linux y glibc.
+La interfaz de terminal, la presentación de imágenes, los proveedores, la autenticación, los formatos de sesión, RPC, MCP y la API de extensiones tienen diferencias frente a Pi. Las extensiones JavaScript y TypeScript requieren traducción. Se incluyen cinco ejemplos portados a Lua. El validador de esquemas cubre un subconjunto de JSON Schema. Las operaciones síncronas de archivo pueden bloquear el proceso. Las pruebas locales no certifican los servicios en la nube.

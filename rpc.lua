@@ -165,10 +165,15 @@ return function(app, opts, prompt, reset, getSession)
     end
     return opts.runtime.command(cmd)
   end
+  local deferred = {}
   local function dispatch(line)
     local cmd, err = json.decode(line)
     if type(cmd) ~= "table" then
       respond({}, false, err or "Expected object")
+      return
+    end
+    if opts.shell and cmd.type ~= "abort_bash" and cmd.type ~= "get_state" then
+      deferred[#deferred + 1] = line
       return
     end
     local ok, data, input = pcall(handle, cmd)
@@ -181,13 +186,16 @@ return function(app, opts, prompt, reset, getSession)
     end
   end
   app.options.poll = function()
+    if #deferred > 0 then
+      return
+    end
     local line = read(false)
     if line then
       dispatch(line)
     end
   end
   while true do
-    local line = read(true)
+    local line = table.remove(deferred, 1) or read(true)
     if not line then
       break
     end

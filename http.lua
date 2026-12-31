@@ -31,7 +31,7 @@ end
 local function message(code)
   return ffi.string(curl.curl_easy_strerror(code))
 end
-local function open(url, headers, body, signal)
+local function open(url, headers, body, signal, timeout)
   local easy = curl.curl_easy_init()
   assert(easy ~= nil, "curl_easy_init failed")
   local multi = curl.curl_multi_init()
@@ -99,13 +99,15 @@ local function open(url, headers, body, signal)
     end)
     option(10002, url) -- URL
     option(10023, list) -- HTTPHEADER
-    option(60, long(#body)) -- POSTFIELDSIZE
-    option(10165, body) -- COPYPOSTFIELDS
+    if body then
+      option(60, long(#body)) -- POSTFIELDSIZE
+      option(10165, body) -- COPYPOSTFIELDS
+    end
     option(20011, writer)
     option(20079, headerWriter)
     option(10177, "localhost,127.0.0.1,::1") -- NOPROXY
     option(78, long(15)) -- CONNECTTIMEOUT
-    option(13, long(600)) -- TIMEOUT
+    option(13, long(timeout or 600)) -- TIMEOUT
     option(99, long(1)) -- NOSIGNAL
     assert(curl.curl_multi_add_handle(multi, easy) == 0, "Cannot start HTTP request")
     attached = true
@@ -170,8 +172,16 @@ local function open(url, headers, body, signal)
   state.close, state.line, state.chunk = close, line, chunk
   return state
 end
-local retryStatus =
-  { [408] = true, [409] = true, [429] = true, [500] = true, [502] = true, [503] = true, [504] = true, [529] = true }
+local retryStatus = {
+  [408] = true,
+  [409] = true,
+  [429] = true,
+  [500] = true,
+  [502] = true,
+  [503] = true,
+  [504] = true,
+  [529] = true,
+}
 local retryCode = { [6] = true, [7] = true, [18] = true, [28] = true, [52] = true, [55] = true, [56] = true }
 local function request(url, headers, body, signal, opts, consume)
   local authority = url:match("^http://([^/]+)")
@@ -202,6 +212,14 @@ local function request(url, headers, body, signal, opts, consume)
         raw = raw .. "\n" .. line
       end
       local info = json.decode(raw)
+      if
+        opts.acceptOAuthError
+        and state.status == 400
+        and type(info) == "table"
+        and type(info.error) == "string"
+      then
+        return true, { error = info.error, interval = info.interval }
+      end
       local detail = type(info) == "table" and info.error
       if type(detail) == "table" then
         detail = detail.message
@@ -211,6 +229,9 @@ local function request(url, headers, body, signal, opts, consume)
         why = why .. ": " .. detail:sub(1, 1024)
       end
       return false, why, retryStatus[state.status] or (state.status == 0 and retryCode[state.code])
+    end
+    if first == nil and opts.allowEmpty then
+      return true, nil
     end
     if first == nil then
       return false, "Empty model response", true
@@ -230,7 +251,7 @@ local function request(url, headers, body, signal, opts, consume)
     if signal.aborted then
       error("Operation aborted", 0)
     end
-    local state = open(url, headers, body, signal)
+    local state = open(url, headers, body, signal, opts.timeout)
     local ok, accepted, result, retry = pcall(attempt, state)
     state.close()
     if not ok then

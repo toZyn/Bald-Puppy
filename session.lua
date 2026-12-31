@@ -79,7 +79,8 @@ local function open(path, resume, parentSession)
         or row.type == "compaction"
         or row.type == "model_change"
         or row.type == "thinking_level_change"
-        or row.type == "session_info",
+        or row.type == "session_info"
+        or row.type == "custom",
       "Unsupported entry " .. tostring(row.type)
     )
     if row.type == "session_info" then
@@ -162,6 +163,15 @@ local function open(path, resume, parentSession)
     row.timestamp = now()
     append(row)
     index(row)
+  end
+  function session.latest(kind)
+    local row = byId[session.leafId]
+    while row do
+      if row.type == "custom" and row.customType == kind then
+        return row.data
+      end
+      row = byId[row.parentId]
+    end
   end
   session.record = add
   function session.fork(entryId, clone)
