@@ -1,41 +1,48 @@
-# Bald Puppy
+# Pi Agent en LuaJIT
 
-Agente de terminal basado en [Qwen Code](https://github.com/QwenLM/qwen-code), con una interfaz inspirada en [Zyn-Old](https://github.com/toZyn/Zyn-Old): panel compacto, mensajes con cabeceras `> You` y `◉ Bald Puppy`, entrada `❯` sin caja, eventos discretos, selección `▸` y barra de estado compacta. El acento ámbar se reserva para la interacción; las herramientas usan violeta.
+Port parcial del [núcleo de Pi](https://github.com/earendil-works/pi/tree/58ac65df2476a35430267a9d0c77fb9f9cb9a5a4/packages/agent). Licencia MIT.
 
-## Instalar desde el código
+## Uso
 
-Requiere Node.js 22 o superior y Corepack.
+Desde la raíz del proyecto, con LuaJIT 2.1, lua-cjson y curl en Linux.
+La terminal usa Ollama en 127.0.0.1, puerto 11434. Elige un modelo ya instalado.
 
-```bash
-git clone https://github.com/toZyn/Bald-Puppy.git
-cd Bald-Puppy
-corepack pnpm install --frozen-lockfile
-npm link
-bald-puppy
+```sh
+export PI_MODEL=nombre-del-modelo
+luajit pi.lua -p "Explica esta función"
+luajit pi.lua
 ```
 
-La instalación compila y empaqueta el agente. `qwen` sigue disponible como alias. Para desarrollo: `npm run dev`. Para recompilar: `npm run build && npm run bundle`.
+La sesión interactiva mantiene el historial en memoria hasta salir con /quit o EOF.
+El adaptador de Ollama solo envía texto. No ejecuta herramientas del sistema.
 
-Se conservan los proveedores, autenticación, herramientas, permisos, MCP, sesiones, comandos y configuración de Qwen Code. Los ajustes continúan en `~/.qwen`; no se importan configuraciones antiguas de Codex. El tema oscuro predeterminado mantiene la clave `Qwen Dark` para compatibilidad; `/theme` permite cambiarlo. El modo sin colores y el lector de pantalla siguen disponibles.
+## Biblioteca
 
-La interfaz usa el renderizador de Qwen Code para conservar edición Unicode, pegado, streaming y redimensionamiento; no reutiliza el bucle de entrada de Zyn-Old. No se garantiza ausencia total de errores ni compatibilidad Android de todas las dependencias nativas.
+El módulo agent solo requiere LuaJIT. El proveedor devuelve el mensaje final y puede enviar eventos parciales mediante update.
 
-## Verificación de la interfaz
-
-El fallo de bordes fantasma se reproduce en una terminal PTY con un modelo local simulado y conexiones externas bloqueadas. La prueba comprueba un único encabezado tras redimensionar, dos turnos, edición Unicode, menús y selección de modelo. No requiere una API real.
-
-```bash
-npx vitest run --root integration-tests interactive/tui-header-repaint.test.ts --maxWorkers=1 --minWorkers=1 --retry=0
+```lua
+local agent = require "agent"
+local app = agent.new {
+  streamFn = function(model, context, options, update, signal)
+    return {role="assistant", stopReason="stop", content={{type="text", text="hola"}}}
+  end
+}
+app:subscribe(function(event) print(event.type) end)
+app:prompt("saluda")
+print(app.state.messages[2].content[1].text)
 ```
 
-Capturas del ejecutable real, reconstruidas desde las celdas de la terminal:
+Para usar herramientas propias, pasa initialState.tools con name, description, parameters y execute(id, args, signal, onUpdate).
+El proveedor debe emitir bloques toolCall con id, name y arguments. Implementa validate(args) para verificar los argumentos y devolverlos normalizados antes de ejecutar. El esquema por sí solo no se valida automáticamente.
 
-![Markdown mientras la respuesta sigue generándose](docs/images/bald-puppy-markdown-live-80.png)
+## Verificación y límites
 
-La respuesta de esta captura está retenida a mitad de generación y mantiene un bloque de código abierto. El contenido procede de un modelo local simulado; las escrituras de archivos completadas se resumen y se pueden expandir con Ctrl+O.
+```sh
+luajit test/run.lua
+luajit -joff test/run.lua
+luajit test/bench.lua
+```
 
-[Captura de 40 columnas y método](docs/images/bald-puppy-terminal-capture.md). El selector de modelos adapta sus filas al abrir el teclado y mantiene visibles selección y navegación en 40×10. Consulta [la investigación de Zyn Agent](docs/design/zyn-tui-reference-audit.md). La prueba automatizada se ejecuta en Linux; queda pendiente la comprobación nativa en Termux.
+test/events.txt contiene trazas de runAgentLoop en la revisión indicada, con proveedor simulado y una herramienta echo. Se comparan tipos de evento, roles y errores de herramienta. El microbenchmark mide tiempo de CPU de 100 000 turnos sin red ni inferencia.
 
-## Procedencia
-
-Base: QwenLM/qwen-code, commit `038b60e3099a174395f26ed0d1b501eb04d2302d` (0.27.3). El código anterior de Bald-Puppy queda recuperable en el historial de Git. Se conserva la licencia Apache-2.0 y los avisos del proyecto base. Consulta [la documentación original](README.upstream.md).
+La ejecución es síncrona y secuencial. La cancelación requiere cooperación del proveedor. Quedan pendientes la concurrencia, validación completa de esquemas, proxy, proveedores originales, interfaz TUI, herramientas de programación integradas, sesiones persistentes y extensiones. No hay garantía de compatibilidad completa con Pi.
