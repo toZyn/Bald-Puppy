@@ -7,6 +7,7 @@ local wire = require("wire")
 local provider = require("provider")
 local registry = require("tools")
 local openSession = require("session")
+local models = require("models")
 
 local help = [[
 pi [options] [prompt]
@@ -14,6 +15,10 @@ pi [options] [prompt]
   --mode text|json|rpc     Text, JSONL events or RPC on stdin
   --provider NAME          ollama, openai, openai-responses, anthropic
   --model NAME             Model ID or PI_MODEL
+  --list-models [SEARCH]   List chat models from the Pi catalog
+  --thinking LEVEL         Select reasoning effort
+  --no-retry               Disable transport retries
+  --no-auto-compact        Disable automatic context summaries
   --base-url URL           Local or HTTPS API base
   --tools LIST             Comma-separated read,bash,edit,write,ls,find,grep
   --no-tools               Disable tools
@@ -31,6 +36,7 @@ local opts = {
   model = os.getenv("PI_MODEL"),
   tools = "read,bash,edit,write",
   mode = "text",
+  autoCompact = true,
 }
 local flags = {
   provider = true,
@@ -38,12 +44,14 @@ local flags = {
   tools = true,
   session = true,
   mode = true,
+  thinking = true,
   ["base-url"] = true,
   ["system-prompt"] = true,
   ["max-turns"] = true,
 }
 local function main()
   local i, words, plugins = 1, {}, {}
+  local images = {}
   while i <= #arg do
     local a = arg[i]
     local key = a:match("^%-%-(.+)$")
@@ -51,7 +59,21 @@ local function main()
       print(help)
       return
     end
-    if a == "-p" or a == "--print" then
+    if a == "--list-models" then
+      local query = arg[i + 1]
+      if query and query:sub(1, 1) == "-" then
+        query = nil
+      end
+      print("provider\tmodel\tcontext\tmax-out\tthinking")
+      for _, m in ipairs(models.list(query)) do
+        print(m.provider, m.id, m.contextWindow, m.maxTokens, m.reasoning)
+      end
+      return
+    elseif a == "--no-retry" then
+      opts.noRetry = true
+    elseif a == "--no-auto-compact" then
+      opts.autoCompact = false
+    elseif a == "-p" or a == "--print" then
       opts.print = true
     elseif a == "--no-tools" then
       opts.tools = ""
@@ -70,6 +92,13 @@ local function main()
         words[#words + 1] = arg[j]
       end
       break
+    elseif a:sub(1, 1) == "@" and #a > 1 then
+      local attachment = require("files").attachment(a:sub(2))
+      if attachment.type == "image" then
+        images[#images + 1] = attachment
+      else
+        words[#words + 1] = attachment.text
+      end
     elseif a:sub(1, 1) == "-" then
       error("Unknown option " .. a)
     else
@@ -87,14 +116,8 @@ local function main()
     seen[name] = true
     tools[#tools + 1] = assert(registry[name], "Unknown tool " .. name)
   end
-  local key
-  if opts.provider ~= "ollama" then
-    key = os.getenv("PI_API_KEY")
-    if not opts["base-url"] then
-      key = key or os.getenv(opts.provider == "anthropic" and "ANTHROPIC_API_KEY" or "OPENAI_API_KEY")
-    end
-  end
-  local stream = provider.new(opts.provider, opts["base-url"], key)
+  models.resolve(opts.provider, opts.model, opts["base-url"])
+  local stream = provider.forProvider(opts.provider, opts["base-url"])
   local session = openSession(opts.session, opts.resume)
   opts.session = session.path or nil
   local history = session.history
@@ -112,6 +135,25 @@ local function main()
   local app = agent.new({
     model = opts.model,
     streamFn = stream,
+    maxRetries = opts.noRetry and 0 or 3,
+    onRetry = function(attempt, delay, reason)
+      opts.retrying = true
+      if opts.mode == "text" then
+        io.stderr:write(("Retry %d in %.1f s: %s\n"):format(attempt, delay / 1000, reason))
+      else
+        io.write(
+          wire.encode({
+            type = "auto_retry_start",
+            attempt = attempt,
+            maxAttempts = 3,
+            delayMs = delay,
+            errorMessage = reason,
+          }),
+          "\n"
+        )
+        io.flush()
+      end
+    end,
     initialState = { messages = history, tools = tools },
     idle = function()
       ffi.C.usleep(2000)
@@ -121,6 +163,35 @@ local function main()
       assert(turns <= max, "Turn limit reached")
     end,
   })
+  local function replace(nextSession)
+    if #nextSession.history == 0 then
+      nextSession.history[1] = history[1]
+      nextSession.save(history[1])
+    end
+    session.close()
+    session = nextSession
+    opts.session = session.path or nil
+    history = session.history
+    app:reset()
+    app.state.messages = {}
+    for i, m in ipairs(history) do
+      app.state.messages[i] = m
+    end
+  end
+  local runtime = require("runtime").attach(app, opts, function()
+    return session
+  end, replace)
+  opts.runtime = runtime
+  if opts.thinking then
+    runtime.command({ type = "set_thinking_level", level = opts.thinking })
+  end
+  local commands = require("commands")
+  opts.commands, opts.customCommands = commands.names, {}
+  function app:registerCommand(name, handler)
+    assert(name:match("^[%w_-]+$") and type(handler) == "function", "Invalid command")
+    opts.customCommands["/" .. name] = handler
+    table.insert(opts.commands, "/" .. name)
+  end
   for _, path in ipairs(plugins) do
     local init = assert(loadfile(path))()
     assert(type(init) == "function", "Expected extension initializer")
@@ -129,6 +200,10 @@ local function main()
   app:subscribe(function(e)
     if e.type == "message_end" then
       session.save(e.message)
+    end
+    if opts.paint then
+      opts.paint(e)
+      return
     end
     if opts.mode ~= "text" then
       io.write(wire.event(e), "\n")
@@ -139,10 +214,31 @@ local function main()
     end
     io.flush()
   end)
-  local function prompt(input)
+  local function prompt(input, images)
     turns = 0
-    app:prompt(input)
-    if opts.mode == "text" then
+    if opts.autoCompact then
+      local window = runtime.model().contextWindow
+      if window then
+        local estimate = math.ceil(#input / 3)
+        local users = 0
+        for _, m in ipairs(app.state.messages) do
+          if m.role == "user" then
+            users = users + 1
+          end
+          if m.usage and (m.usage.totalTokens or 0) > 0 then
+            estimate = m.usage.totalTokens + math.ceil(#input / 3)
+          else
+            estimate = estimate + math.ceil(#wire.encode(m) / 3)
+          end
+        end
+        if users >= 2 and estimate >= window - math.min(16384, math.floor(window / 4)) then
+          require("compact")(app, session)
+        end
+      end
+    end
+    app:prompt(input, images)
+    opts.retrying = false
+    if opts.mode == "text" and not opts.paint then
       print()
     end
     if app.state.errorMessage then
@@ -150,16 +246,11 @@ local function main()
     end
   end
   local function reset()
-    session.close()
     if opts.session then
-      session = openSession()
+      replace(openSession())
     else
-      session = openSession(false)
+      replace(openSession(false))
     end
-    opts.session = session.path or nil
-    session.save(history[1])
-    app:reset()
-    app.state.messages = { history[1] }
   end
   if opts.mode == "rpc" then
     require("rpc")(app, opts, prompt, reset, function()
@@ -170,54 +261,39 @@ local function main()
     end
     return
   end
-  local interactive = not opts.print and opts.mode == "text"
-  if #words > 0 then
-    prompt(table.concat(words, " "))
-  elseif not interactive then
-    local input = io.read("*a")
-    assert(input and #input > 0, "Expected prompt")
-    prompt(input)
+  local function run(line, attachments)
+    return commands.run(line, opts, app, session, reset, prompt, attachments)
   end
-  if interactive then
-    local read = require("terminal")
+  local interactive = not opts.print and opts.mode == "text"
+  local initial = table.concat(words, " ")
+  if interactive and require("terminal").available() then
+    require("terminal").run(app, opts, run, initial, images)
+  elseif interactive then
+    if initial ~= "" or #images > 0 then
+      prompt(initial, images)
+    end
     while true do
-      local line = read(app.state.model)
+      io.write("> ")
+      io.flush()
+      local line = io.read()
       if not line or line == "/quit" or line == "/exit" then
         break
       end
-      if line == "/new" then
-        reset()
-      elseif line == "/session" then
-        print(opts.session or "In memory")
-      elseif line == "/compact" then
-        local ok, result = pcall(require("compact"), app, session)
-        print(ok and "Compacted" or result)
-      elseif line == "/tree" then
-        for _, row in ipairs(session.entries) do
-          print(
-            row.id,
-            type(row.parentId) == "string" and row.parentId or "-",
-            row.message and row.message.role or row.type
-          )
-        end
-      elseif line:match("^/tree%s+") then
-        local ok, result = pcall(session.select, line:match("^/tree%s+(.+)"))
-        if ok then
-          app.state.messages = result
-        else
-          print(result)
-        end
-      elseif line:match("^/model%s+%S") then
-        app.state.model = line:match("^/model%s+(.+)")
-      elseif line == "/help" then
-        print("/new /session /model NAME /compact /tree [ID] /quit")
-      elseif line ~= "" then
-        local ok, err = pcall(prompt, line)
+      if line ~= "" then
+        local ok, result = pcall(run, line)
         if not ok then
-          io.stderr:write(tostring(err), "\n")
+          io.stderr:write(tostring(result), "\n")
+        elseif result then
+          print(result)
         end
       end
     end
+  else
+    if initial == "" and #images == 0 then
+      initial = io.read("*a")
+    end
+    assert(initial and (#initial > 0 or #images > 0), "Expected prompt")
+    prompt(initial, images)
   end
   if session then
     session.close()

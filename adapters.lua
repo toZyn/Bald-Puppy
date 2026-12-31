@@ -51,14 +51,28 @@ function anthropic.request(model, ctx)
   end
   for _, m in ipairs(ctx.messages) do
     if m.role == "toolResult" then
+      local result = { { type = "text", text = text(m) } }
+      for _, b in ipairs(blocks(m)) do
+        if b.type == "image" then
+          result[#result + 1] =
+            { type = "image", source = { type = "base64", media_type = b.mimeType, data = b.data } }
+        end
+      end
       add(
         "user",
-        { type = "tool_result", tool_use_id = m.toolCallId, is_error = m.isError, content = text(m) }
+        {
+          type = "tool_result",
+          tool_use_id = m.toolCallId,
+          is_error = m.isError,
+          content = #result == 1 and text(m) or result,
+        }
       )
     elseif m.role ~= "system" then
       for _, b in ipairs(blocks(m)) do
         if b.type == "text" and b.text ~= "" then
           add(m.role, { type = "text", text = b.text })
+        elseif b.type == "thinking" and b.thinkingSignature then
+          add(m.role, { type = "thinking", thinking = b.thinking, signature = b.thinkingSignature })
         elseif b.type == "toolCall" then
           add(m.role, { type = "tool_use", id = b.id, name = b.name, input = b.arguments })
         elseif b.type == "image" then
@@ -89,16 +103,31 @@ function responses.request(model, ctx)
   end
   for _, m in ipairs(ctx.messages) do
     if m.role == "toolResult" then
-      input[#input + 1] = { type = "function_call_output", call_id = m.toolCallId, output = text(m) }
+      local result = { { type = "input_text", text = text(m) } }
+      for _, b in ipairs(blocks(m)) do
+        if b.type == "image" then
+          result[#result + 1] =
+            { type = "input_image", image_url = "data:" .. b.mimeType .. ";base64," .. b.data }
+        end
+      end
+      input[#input + 1] =
+        { type = "function_call_output", call_id = m.toolCallId, output = #result == 1 and text(m) or result }
     elseif m.role ~= "system" then
       for _, b in ipairs(blocks(m)) do
         if b.type == "text" then
           input[#input + 1] = { role = m.role, content = b.text }
+        elseif b.type == "image" and m.role == "user" then
+          input[#input + 1] = {
+            role = "user",
+            content = { { type = "input_image", image_url = "data:" .. b.mimeType .. ";base64," .. b.data } },
+          }
         elseif b.type == "toolCall" then
-          input[#input + 1] =
-            { type = "function_call", call_id = b.id, name = b.name, arguments = assert(
-              json.encode(b.arguments)
-            ) }
+          input[#input + 1] = {
+            type = "function_call",
+            call_id = b.id,
+            name = b.name,
+            arguments = assert(json.encode(b.arguments)),
+          }
         end
       end
     end
@@ -109,12 +138,20 @@ end
 local function event(delta, reason, usage)
   local packet = { choices = { { delta = delta or {}, finish_reason = reason } } }
   if usage then
-    packet.usage = { prompt_tokens = usage.input_tokens, completion_tokens = usage.output_tokens }
+    packet.usage = {
+      prompt_tokens = usage.input_tokens,
+      completion_tokens = usage.output_tokens,
+      cached_tokens = usage.input_tokens_details and usage.input_tokens_details.cached_tokens,
+      cache_read = usage.cache_read_input_tokens,
+      cache_write = usage.cache_creation_input_tokens,
+    }
   end
   return packet
 end
 local function tool(index, id, name, args)
-  return event({ tool_calls = { { index = index, id = id, ["function"] = { name = name, arguments = args } } } })
+  return event({
+    tool_calls = { { index = index, id = id, ["function"] = { name = name, arguments = args } } },
+  })
 end
 function anthropic.packet(p, state)
   local t = p.type
@@ -127,6 +164,12 @@ function anthropic.packet(p, state)
     return tool(p.index, b.id, b.name, "")
   end
   if t == "content_block_delta" then
+    if p.delta.type == "thinking_delta" then
+      return event({ reasoning_content = p.delta.thinking })
+    end
+    if p.delta.type == "signature_delta" then
+      return event({ signature = p.delta.signature })
+    end
     if p.delta.type == "text_delta" then
       return event({ content = p.delta.text })
     end
@@ -153,6 +196,9 @@ function anthropic.packet(p, state)
 end
 function responses.packet(p, state)
   local t = p.type
+  if t == "response.reasoning_summary_text.delta" then
+    return event({ reasoning_content = p.delta })
+  end
   if t == "response.output_text.delta" then
     return event({ content = p.delta })
   end
@@ -180,6 +226,7 @@ function responses.packet(p, state)
 end
 return {
   anthropic = anthropic,
+  google = require("gemini"),
   ["openai-responses"] = responses,
   openai = { base = "https://api.openai.com/v1", path = "/chat/completions", api = "openai-completions" },
   ollama = { base = "http://127.0.0.1:11434", path = "/api/chat", api = "ollama" },

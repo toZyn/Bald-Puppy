@@ -627,4 +627,7 @@ function Agent:continue()
   end
   return self:_run()
 end
+function M.streamProxy(...)
+  return require("proxy").stream(...)
+end
 return M

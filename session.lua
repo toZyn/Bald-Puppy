@@ -24,11 +24,12 @@ local function directory(cwd)
   assert(os.execute("umask 077; mkdir -p -- " .. quoted) == 0, "Cannot create session directory")
   return dir, quoted
 end
-local function open(path, resume)
+local function open(path, resume, parentSession)
   local buf = ffi.new("char[4096]")
   assert(ffi.C.getcwd(buf, 4096) ~= nil, "Cannot resolve working directory")
   local cwd = ffi.string(buf)
-  local header = { type = "session", version = 3, cwd = cwd, id = id(), timestamp = now() }
+  local header =
+    { parentSession = parentSession, type = "session", version = 3, cwd = cwd, id = id(), timestamp = now() }
   if path == nil then
     local dir, quoted = directory(cwd)
     if resume then
@@ -81,6 +82,9 @@ local function open(path, resume)
         or row.type == "session_info",
       "Unsupported entry " .. tostring(row.type)
     )
+    if row.type == "session_info" then
+      session.name = row.name
+    end
     byId[row.id] = row
     entries[#entries + 1] = row
     session.leafId = row.id
@@ -158,6 +162,44 @@ local function open(path, resume)
     row.timestamp = now()
     append(row)
     index(row)
+  end
+  session.record = add
+  function session.fork(entryId, clone)
+    local row = assert(byId[clone and session.leafId or entryId], "Unknown entry")
+    local selected
+    if not clone then
+      assert(row.message and row.message.role == "user", "Expected user message")
+      selected = row.message
+      row = byId[row.parentId]
+    end
+    local branch = {}
+    while row do
+      branch[#branch + 1] = row
+      row = byId[row.parentId]
+    end
+    local child
+    if path then
+      child = open(nil, false, path)
+    else
+      child = open(false)
+    end
+    local ok, err = pcall(function()
+      for i = #branch, 1, -1 do
+        child.import(branch[i])
+      end
+      if child.leafId then
+        child.history = child.select(child.leafId)
+      end
+    end)
+    if not ok then
+      child.close()
+      error(err)
+    end
+    return child, selected
+  end
+  function session.import(entry)
+    append(entry)
+    index(entry)
   end
   function session.save(message)
     add({ type = "message", message = message })

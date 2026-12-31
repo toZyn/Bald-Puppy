@@ -3,6 +3,9 @@ local M = {}
 -- Debian lua-cjson serializes empty Lua arrays as objects. Only correct
 -- array fields of the Pi protocol, never arbitrary tool argument objects.
 local arrays = {
+  models = true,
+  levels = true,
+  commands = true,
   entries = true,
   children = true,
   tree = true,

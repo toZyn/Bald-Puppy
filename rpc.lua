@@ -86,10 +86,11 @@ return function(app, opts, prompt, reset, getSession)
     end
     if kind == "get_state" then
       return {
-        model = { id = s.model, provider = opts.provider },
+        model = opts.runtime.model(),
+        sessionName = session.name,
         isStreaming = s.isStreaming,
         isCompacting = false,
-        autoCompactionEnabled = false,
+        autoCompactionEnabled = opts.autoCompact,
         messageCount = #s.messages,
         pendingMessageCount = #app:peekQueuedMessages(),
         sessionFile = opts.session,
@@ -129,10 +130,23 @@ return function(app, opts, prompt, reset, getSession)
     end
     if kind == "prompt" or kind == "steer" or kind == "follow_up" then
       assert(type(cmd.message) == "string", "Expected message")
-      assert(not cmd.images, "Image input unavailable")
+      if cmd.images then
+        assert(type(cmd.images) == "table", "Expected image array")
+        for _, image in ipairs(cmd.images) do
+          assert(
+            image.type == "image"
+              and type(image.data) == "string"
+              and image.mimeType:match("^image/[%w.+%-]+$"),
+            "Invalid image"
+          )
+        end
+      end
       if s.isStreaming then
         local mode = kind == "prompt" and cmd.streamingBehavior or kind
         local m = { role = "user", content = { { type = "text", text = cmd.message } }, timestamp = clock() }
+        for _, image in ipairs(cmd.images or {}) do
+          table.insert(m.content, image)
+        end
         if mode == "steer" then
           app:steer(m)
         elseif mode == "followUp" or mode == "follow_up" then
@@ -144,17 +158,12 @@ return function(app, opts, prompt, reset, getSession)
       end
       return { disposition = "started" }, cmd.message
     end
-    assert(not s.isStreaming, "Agent busy")
     if kind == "new_session" then
+      assert(not s.isStreaming, "Agent busy")
       reset()
       return { cancelled = false }
     end
-    if kind == "set_model" then
-      assert(cmd.provider == opts.provider and type(cmd.modelId) == "string", "Invalid model or provider")
-      s.model = cmd.modelId
-      return { id = s.model, provider = opts.provider }
-    end
-    error("Unsupported command: " .. tostring(kind), 0)
+    return opts.runtime.command(cmd)
   end
   local function dispatch(line)
     local cmd, err = json.decode(line)
@@ -165,7 +174,7 @@ return function(app, opts, prompt, reset, getSession)
     local ok, data, input = pcall(handle, cmd)
     respond(cmd, ok, data)
     if ok and input then
-      local success, why = pcall(prompt, input)
+      local success, why = pcall(prompt, input, cmd.images)
       if not success then
         io.stderr:write(tostring(why), "\n")
       end

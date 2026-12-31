@@ -61,71 +61,14 @@ local function replace(path, data)
   end
 end
 
-local function read(a)
-  local f = assert(io.open(a.path, "rb"))
-  local lines, bytes, start = {}, 0, a.offset or 1
-  local n = 0
-  for line in f:lines() do
-    n = n + 1
-    if n >= start then
-      if #lines == 0 and #line > 51200 then
-        f:close()
-        fail("Line exceeds 50 KiB. Use a narrower text selection.")
-      end
-      if #lines >= math.min(2000, a.limit or 2000) or bytes + #line > 51200 then
-        lines[#lines + 1] = "[Continue at offset " .. n .. "]"
-        break
-      end
-      if line:find("%z") then
-        f:close()
-        fail("Binary file")
-      end
-      lines[#lines + 1] = line
-      bytes = bytes + #line + 1
-    end
-  end
-  f:close()
-  if start > n + 1 then
-    fail("Offset beyond end of file")
-  end
-  return table.concat(lines, "\n")
-end
-
 local function edit(a)
   local original = readAll(a.path)
-  local ranges = {}
-  for _, e in ipairs(a.edits) do
-    local first, last = original:find(e.oldText, 1, true)
-    if not first then
-      fail("Could not find oldText in " .. a.path)
-    end
-    if original:find(e.oldText, first + 1, true) then
-      fail("Multiple matches for oldText")
-    end
-    ranges[#ranges + 1] = { first = first, last = last, text = e.newText }
-  end
-  table.sort(ranges, function(x, y)
-    return x.first < y.first
-  end)
-  local pos, out = 1, {}
-  for _, r in ipairs(ranges) do
-    if r.first < pos then
-      fail("Overlapping edits")
-    end
-    out[#out + 1] = original:sub(pos, r.first - 1)
-    out[#out + 1] = r.text
-    pos = r.last + 1
-  end
-  out[#out + 1] = original:sub(pos)
-  local updated = table.concat(out)
-  if updated == original then
-    fail("No changes made")
-  end
+  local updated = require("edit").apply(original, a.edits)
   if readAll(a.path) ~= original then
     fail("File changed during edit")
   end
   replace(a.path, updated)
-  return "Successfully replaced text in " .. a.path .. "."
+  return ("Successfully replaced %d block(s) in %s."):format(#a.edits, a.path)
 end
 
 local spawn = require("process")
@@ -187,13 +130,12 @@ local function add(name, description, props, required, fn)
     end,
   }
 end
-add(
-  "read",
-  "Read a text file. Offset starts at line 1.",
-  { path = nonempty, offset = count, limit = count },
-  { "path" },
-  read
-)
+registry.read = {
+  name = "read",
+  description = "Read text files and images. Use one-based offset and limit for files larger than 2000 lines or 50 KiB.",
+  parameters = object({ path = nonempty, offset = count, limit = count }, { "path" }),
+  execute = require("files").read,
+}
 add(
   "write",
   "Create or overwrite a file.",
@@ -201,22 +143,17 @@ add(
   { "path", "content" },
   function(a)
     replace(a.path, a.content)
-    return ("Successfully wrote %d bytes to %s"):format(#a.content, a.path)
+    return "Successfully wrote to " .. a.path
   end
 )
-add(
-  "edit",
-  "Apply unique, exact, non-overlapping replacements in one file.",
-  {
-    path = nonempty,
-    edits = { type = "array", minItems = 1, items = object(
-      { oldText = nonempty, newText = str },
-      { "oldText", "newText" }
-    ) },
+add("edit", "Apply unique, exact, non-overlapping replacements in one file.", {
+  path = nonempty,
+  edits = {
+    type = "array",
+    minItems = 1,
+    items = object({ oldText = nonempty, newText = str }, { "oldText", "newText" }),
   },
-  { "path", "edits" },
-  edit
-)
+}, { "path", "edits" }, edit)
 add(
   "bash",
   "Run a Bash command. Optional timeout in seconds.",
@@ -248,34 +185,29 @@ add(
     )
   end
 )
-add(
-  "grep",
-  "Search text using ripgrep.",
-  {
-    pattern = str,
-    path = nonempty,
-    limit = count,
-    glob = str,
-    ignoreCase = bool,
-    literal = bool,
-    context = { type = "integer", minimum = 0, maximum = 10000 },
-  },
-  { "pattern" },
-  function(a, signal)
-    return run(
-      "rg --hidden -g '!.git' -nH "
-        .. (a.literal and "-F " or "")
-        .. (a.ignoreCase and "-i " or "")
-        .. (a.glob and "-g " .. quote(a.glob) .. " " or "")
-        .. (a.context and "-C " .. a.context .. " " or "")
-        .. "-- "
-        .. quote(a.pattern)
-        .. " "
-        .. quote(a.path or "."),
-      a.limit or 100,
-      true,
-      signal
-    )
-  end
-)
+add("grep", "Search text using ripgrep.", {
+  pattern = str,
+  path = nonempty,
+  limit = count,
+  glob = str,
+  ignoreCase = bool,
+  literal = bool,
+  context = { type = "integer", minimum = 0, maximum = 10000 },
+}, { "pattern" }, function(a, signal)
+  return run(
+    "rg --hidden -g '!.git' -nH "
+      .. (a.literal and "-F " or "")
+      .. (a.ignoreCase and "-i " or "")
+      .. (a.glob and "-g " .. quote(a.glob) .. " " or "")
+      .. (a.context and "-C " .. a.context .. " " or "")
+      .. "-- "
+      .. quote(a.pattern)
+      .. " "
+      .. quote(a.path or "."),
+    a.limit or 100,
+    true,
+    signal
+  )
+end)
+registry.edit.prepareArguments = require("edit").prepare
 return registry

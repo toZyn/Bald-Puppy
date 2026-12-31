@@ -1,0 +1,33 @@
+local files = require("files")
+local path = os.tmpname()
+local function write(data)
+  local file = assert(io.open(path, "wb"))
+  assert(file:write(data))
+  file:close()
+end
+local function read(offset, limit)
+  local res = files.read(nil, { path = path, offset = offset, limit = limit })
+  return res.content[1].text, res.details and res.details.truncation
+end
+write("")
+assert(read() == "")
+write("x\n")
+assert(read() == "x\n" and read(2) == "" and not pcall(read, 3))
+write(("x\n"):rep(2000))
+assert(read() == ("x\n"):rep(2000))
+write(("x\n"):rep(2001))
+local out, info = read()
+assert(info.truncatedBy == "lines" and info.outputLines == 2000 and info.totalLines == 2001)
+assert(out:find("Showing lines 1-2000 of 2002", 1, true))
+write(("a"):rep(1048576) .. "\nα\n")
+out, info = read()
+assert(info.firstLineExceedsLimit and info.totalBytes == 1048580 and read(2) == "α\n")
+write("\137PNG\r\n\26\n")
+local res = files.read(nil, { path = path })
+assert(res.content[2].data == "iVBORw0KGgo=")
+local ctx =
+  { messages = { { role = "toolResult", toolName = "read", toolCallId = "x", content = res.content } } }
+assert(require("provider").request("m", ctx, false).messages[2].content[1].type == "image_url")
+assert(require("adapters").anthropic.request("m", ctx).messages[1].content[1].content[2].type == "image")
+os.remove(path)
+print("file limits and images ok")

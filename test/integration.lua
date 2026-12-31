@@ -20,7 +20,10 @@ local function call(name, args, err)
   return text
 end
 call("write", { path = path, content = "one\ntwo\nthree\n" })
-assert(call("read", { path = path, offset = 2, limit = 1 }) == "two\n[Continue at offset 3]")
+assert(
+  call("read", { path = path, offset = 2, limit = 1 })
+    == "two\n\n[2 more lines in file. Use offset=3 to continue.]"
+)
 call(
   "edit",
   { path = path, edits = { { oldText = "three", newText = "3" }, { oldText = "one", newText = "1" } } }
@@ -33,7 +36,7 @@ call(
 call("edit", { path = path, edits = { { oldText = "\n", newText = "BAD" } } }, true)
 call("write", { path = path }, true)
 call("read", { path = path, limit = -1 }, true)
-assert(call("read", { path = path }) == "1\ntwo\n3")
+assert(call("read", { path = path }) == "1\ntwo\n3\n")
 assert(call("ls", { path = dir }) == "sample.txt")
 assert(call("find", { path = dir, pattern = "*.txt" }) == path)
 assert(call("grep", { path = dir, pattern = "TWO", ignoreCase = true }):find(":2:two", 1, true))
@@ -49,7 +52,7 @@ local blocked = agent.runToolCall(
     end,
   }
 )
-assert(blocked.isError and call("read", { path = path }) == "1\ntwo\n3")
+assert(blocked.isError and call("read", { path = path }) == "1\ntwo\n3\n")
 local f = dir .. "/session.jsonl"
 local s = session(f)
 assert(not pcall(session, f))

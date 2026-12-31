@@ -1,11 +1,9 @@
 local clock = require("clock")
 local json = require("cjson.safe")
-local spawn = require("process")
+local http = require("http")
 local adapters = require("adapters")
+local models = require("models")
 local M = {}
-local function quote(s)
-  return "'" .. s:gsub("'", "'\\''") .. "'"
-end
 local function text(m)
   if type(m.content) == "string" then
     return m.content
@@ -32,10 +30,52 @@ function M.request(model, ctx, ollama)
       },
     }
   end
+  local pendingImages = {}
+  local function flushImages()
+    if #pendingImages > 0 then
+      table.insert(body.messages, { role = "user", content = pendingImages })
+      pendingImages = {}
+    end
+  end
   for _, m in ipairs(ctx.messages) do
+    if m.role ~= "toolResult" then
+      flushImages()
+    end
     local item = { role = m.role, content = text(m) }
+    if m.role == "user" and type(m.content) == "table" then
+      local blocks = {}
+      for _, b in ipairs(m.content) do
+        if b.type == "image" then
+          if ollama then
+            item.images = item.images or {}
+            table.insert(item.images, b.data)
+          else
+            blocks[#blocks + 1] =
+              { type = "image_url", image_url = { url = "data:" .. b.mimeType .. ";base64," .. b.data } }
+            item.content = blocks
+          end
+        elseif b.type == "text" then
+          blocks[#blocks + 1] = { type = "text", text = b.text }
+        end
+      end
+    end
     if m.role == "toolResult" then
       item.role = "tool"
+      if type(m.content) == "table" then
+        for _, b in ipairs(m.content) do
+          if b.type == "image" then
+            if ollama then
+              item.images = item.images or {}
+              table.insert(item.images, b.data)
+            else
+              table.insert(
+                pendingImages,
+                { type = "image_url", image_url = { url = "data:" .. b.mimeType .. ";base64," .. b.data } }
+              )
+            end
+          end
+        end
+      end
       if ollama then
         item.tool_name = m.toolName
       else
@@ -55,6 +95,7 @@ function M.request(model, ctx, ollama)
       body.messages[#body.messages + 1] = item
     end
   end
+  flushImages()
   return body
 end
 
@@ -73,13 +114,16 @@ local function parse(lines, model, provider, update, signal)
   }
   local calls, indices = {}, {}
   local reason, problem
+  local ended = {}
   local function event(kind, i, delta)
     update({
       type = kind,
       partial = msg,
       contentIndex = i - 1,
       delta = delta,
-      content = kind == "text_end" and msg.content[i].text or nil,
+      content = kind == "text_end" and msg.content[i].text
+        or kind == "thinking_end" and msg.content[i].thinking
+        or nil,
       toolCall = kind == "toolcall_end" and msg.content[i] or nil,
     })
   end
@@ -113,10 +157,40 @@ local function parse(lines, model, provider, update, signal)
       local usage = type(packet.usage) == "table" and packet.usage or {}
       msg.usage.input = packet.prompt_eval_count or usage.prompt_tokens or msg.usage.input
       msg.usage.output = packet.eval_count or usage.completion_tokens or msg.usage.output
-      msg.usage.totalTokens = msg.usage.input + msg.usage.output
+      local cached = usage.cached_tokens
+        or (usage.prompt_tokens_details and usage.prompt_tokens_details.cached_tokens)
+      if type(cached) == "number" then
+        msg.usage.input = math.max(0, msg.usage.input - cached)
+        msg.usage.cacheRead = cached
+      end
+      msg.usage.cacheRead = usage.cache_read or msg.usage.cacheRead
+      msg.usage.cacheWrite = usage.cache_write or msg.usage.cacheWrite
+      msg.usage.totalTokens = msg.usage.input + msg.usage.output + msg.usage.cacheRead + msg.usage.cacheWrite
       local choice = packet.choices and packet.choices[1]
       local delta = packet.message or (choice and choice.delta) or {}
+      local thought = delta.reasoning_content or delta.thinking or delta.reasoning
+      if type(thought) == "string" and #thought > 0 then
+        if not indices.thinking then
+          indices.thinking = #msg.content + 1
+          msg.content[indices.thinking] = { type = "thinking", thinking = "" }
+          event("thinking_start", indices.thinking)
+        end
+        local block = msg.content[indices.thinking]
+        block.thinking = block.thinking .. thought
+        event("thinking_delta", indices.thinking, thought)
+      end
+      if delta.signature and indices.thinking then
+        msg.content[indices.thinking].thinkingSignature = delta.signature
+      end
       local part = delta.content
+      if
+        indices.thinking
+        and not ended.thinking
+        and ((type(part) == "string" and #part > 0) or type(delta.tool_calls) == "table")
+      then
+        event("thinking_end", indices.thinking)
+        ended.thinking = true
+      end
       if type(part) == "string" and #part > 0 then
         if not indices.text then
           indices.text = #msg.content + 1
@@ -134,6 +208,7 @@ local function parse(lines, model, provider, update, signal)
           if not calls[key] then
             local block =
               { type = "toolCall", id = tool.id or ("call_" .. key), name = fn.name or "", arguments = {} }
+            block.thoughtSignature = tool.thoughtSignature
             msg.content[#msg.content + 1] = block
             calls[key] = { block = block, raw = "", index = #msg.content }
             event("toolcall_start", #msg.content)
@@ -160,6 +235,9 @@ local function parse(lines, model, provider, update, signal)
         reason = choice.finish_reason
       end
     end
+  end
+  if indices.thinking and not ended.thinking then
+    event("thinking_end", indices.thinking)
   end
   if indices.text then
     event("text_end", indices.text)
@@ -198,60 +276,66 @@ function M.new(provider, base, key)
     base:match("^https://") or base:match("^http://127%.0%.0%.1:") or base:match("^http://localhost:"),
     "Use HTTPS or loopback"
   )
-  local url = base:gsub("/$", "") .. adapter.path
+  base = base:gsub("/$", "")
   return function(model, ctx, options, update, signal)
+    local url = base .. (type(adapter.path) == "function" and adapter.path(model) or adapter.path)
     local token = options.apiKey or key
     local payload = (adapter.request or M.request)(model, ctx, localApi)
+    if options.reasoning and options.reasoning ~= "off" then
+      if provider == "openai-responses" then
+        payload.reasoning = { effort = options.reasoning, summary = "auto" }
+      elseif provider == "openai" then
+        payload.reasoning_effort = options.reasoning
+      elseif provider == "ollama" then
+        payload.think = true
+      end
+    end
     if options.onPayload then
       payload = options.onPayload(payload, model) or payload
     end
     local body = assert(json.encode(payload))
-    local input, headers = os.tmpname(), os.tmpname()
-    local pipe
-    local ok, result = pcall(function()
-      local file = assert(io.open(input, "wb"))
-      assert(file:write(body))
-      assert(file:close())
-      file = assert(io.open(headers, "wb"))
-      assert(file:write("Content-Type: application/json\n"))
-      if adapter.headers then
-        assert(file:write(adapter.headers))
+    local headers = { "Content-Type: application/json" }
+    if adapter.headers then
+      for line in adapter.headers:gmatch("[^\r\n]+") do
+        headers[#headers + 1] = line
       end
-      if token then
-        assert(not token:find("[\r\n]"), "Invalid header")
-        assert(file:write(adapter.auth or "Authorization: Bearer ", token, "\n"))
-      end
-      assert(file:close())
-      pipe = spawn(
-        "exec curl -q -sSN --fail-with-body --connect-timeout 15 --max-time 600 "
-          .. "--noproxy localhost,127.0.0.1 -H @"
-          .. quote(headers)
-          .. " --data-binary @"
-          .. quote(input)
-          .. " -- "
-          .. quote(url),
-        signal,
-        false
-      )
-      return parse(pipe.line, model, provider, update, signal)
-    end)
-    if pipe then
-      pipe.close(true)
     end
-    os.remove(input)
-    os.remove(headers)
+    if token then
+      headers[#headers + 1] = (adapter.auth or "Authorization: Bearer ") .. token
+    end
+    local ok, result = pcall(http, url, headers, body, signal, options, function(lines)
+      return parse(lines, model, provider, update, signal)
+    end)
     if not ok then
       return {
         role = "assistant",
         model = model,
         provider = provider,
         content = {},
-        stopReason = "error",
+        stopReason = signal.aborted and "aborted" or "error",
         errorMessage = tostring(result),
         timestamp = clock(),
       }
     end
     return result
+  end
+end
+function M.forProvider(name, custom)
+  local last, stream, entry
+  return function(model, ctx, options, update, signal)
+    if last ~= model then
+      local protocol, base, key, metadata = models.resolve(name, model, custom)
+      stream = M.new(protocol, base, key)
+      last, entry = model, metadata
+    end
+    local function forward(e)
+      e.partial.provider = name
+      update(e)
+    end
+    local response = stream(model, ctx, options, forward, signal)
+    response.provider = name
+    models.price(entry, response.usage)
+    return response
   end
 end
 M.parse = parse
