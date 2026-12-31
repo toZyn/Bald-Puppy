@@ -106,6 +106,8 @@ local messages=events:result()
 
 La configuración de usuario reside en `~/.pi-lua/agent`. Usa `--trust-project` únicamente en proyectos de confianza. Permite leer configuración, instrucciones, plantillas y habilidades locales. Los servidores MCP configurados pueden ejecutar procesos con tus permisos. Desactivar las herramientas del modelo no aísla extensiones ni servidores.
 
+Al iniciar se cargan `extensions/*.lua` y `extensions/*/init.lua` del directorio de usuario y, con `--trust-project`, de `.pi`. Estos archivos ejecutan código con todos los permisos del usuario. Usa `--no-extensions` para omitir el descubrimiento y cargar solo las extensiones indicadas con `-e`.
+
 Los ejemplos instalados residen en `$PREFIX/lib/pi-lua/examples/extensions`. Desde el repositorio puedes probar `luajit pi.lua -e examples/extensions/hello.lua --tools hello`. Las extensiones pueden registrar comandos, herramientas y manejadores de eventos. `tool_search` permite descubrir y activar herramientas diferidas. `codemode` ejecuta Lua en un proceso con recursos limitados y permite invocar herramientas. No es una barrera de seguridad. Actívalos explícitamente con `--tools read,tool_search,codemode` si confías en las herramientas disponibles.
 
 ## Cobertura y límites
@@ -113,3 +115,7 @@ Los ejemplos instalados residen en `$PREFIX/lib/pi-lua/examples/extensions`. Des
 `make test` ejecuta las pruebas sin servicios externos con JIT activado y desactivado. Incluye cinco trazas del agente original con respuestas simuladas y 288 casos del editor. Comprueba transporte HTTP local, cancelación, sesiones, RPC, terminal, extensiones y MCP por entrada y salida estándar. `make bench` mide CPU de 100 000 turnos sin inferencia ni red.
 
 La interfaz de terminal, la presentación de imágenes, los proveedores, la autenticación, los formatos de sesión, RPC, MCP y la API de extensiones tienen diferencias frente a Pi. Las extensiones JavaScript y TypeScript requieren traducción. Se incluyen cinco ejemplos portados a Lua. El validador de esquemas cubre un subconjunto de JSON Schema. Las operaciones síncronas de archivo pueden bloquear el proceso. Las pruebas locales no certifican los servicios en la nube.
+
+## Paquete Debian
+
+En Debian 13 amd64, `make deb` genera `pi-lua_amd64.deb` con dpkg-deb. Instálalo mediante `sudo apt install ./pi-lua_amd64.deb`. El paquete declara las dependencias del sistema e instala el lanzador en `/usr/bin/pi-lua`. Para cambiar el destino del archivo usa `make deb DEB_OUTPUT=/ruta/pi-lua.deb`.

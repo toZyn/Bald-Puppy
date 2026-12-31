@@ -1,0 +1,8 @@
+Package: pi-lua
+Version: 1.12.0~lua1
+Architecture: amd64
+Maintainer: Bald-Puppy contributors <noreply@github.com>
+Depends: luajit, lua-cjson, libcurl4t64, libunistring5, bash, coreutils, ripgrep, util-linux, findutils, ca-certificates
+Description: LuaJIT coding agent for Linux
+ Terminal agent with model adapters, JSONL sessions and Lua extensions.
+ Experimental port of Pi for Debian 13 on amd64.

@@ -148,7 +148,7 @@ local function discover(dir, pattern, depth)
   return list
 end
 function M.load(opts)
-  local resources = { commands = {}, context = {}, skills = {}, cwd = cwd(), servers = {} }
+  local resources = { commands = {}, context = {}, skills = {}, cwd = cwd(), servers = {}, extensions = {} }
   local dirs = { root() }
   if opts.trust then
     dirs[#dirs + 1] = resources.cwd .. "/.pi"
@@ -163,6 +163,15 @@ function M.load(opts)
     end
   end
   for _, dir in ipairs(dirs) do
+    if not opts.noExtensions then
+      local base = dir .. "/extensions"
+      for _, path in ipairs(discover(base, "*.lua", 2)) do
+        local relative = path:sub(#base + 2)
+        if not relative:find("/", 1, true) or relative:match("^[^/]+/init%.lua$") then
+          table.insert(resources.extensions, path)
+        end
+      end
+    end
     local mcp = M.read(dir .. "/mcp.json")
     if mcp and opts.tools ~= "" then
       local config = assert(json.decode(mcp))

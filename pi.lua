@@ -36,6 +36,7 @@ pi [options] [prompt]
   --prompt-template FILE   Add a Markdown prompt
   --no-skills              Disable skill discovery
   --no-prompt-templates    Disable prompt discovery
+  --no-extensions          Disable automatic Lua extension discovery
   -e, --extension FILE     Load a trusted Lua extension
   --max-turns N            Limit model requests per prompt
   -h, --help               Show this help
@@ -100,6 +101,8 @@ local function main()
       opts.trust = true
     elseif a == "--no-context-files" then
       opts.noContext = true
+    elseif a == "--no-extensions" then
+      opts.noExtensions = true
     elseif a == "--no-skills" then
       opts.noSkills = true
     elseif a == "--no-prompt-templates" then
@@ -278,9 +281,16 @@ local function main()
   end)
   opts.extensions = extensions
   for _, path in ipairs(plugins) do
-    local init = assert(loadfile(path))()
-    assert(type(init) == "function", "Expected extension initializer")
-    init(app)
+    table.insert(res.extensions, path)
+  end
+  local loaded = {}
+  for _, path in ipairs(res.extensions) do
+    if not loaded[path] then
+      loaded[path] = true
+      local init = assert(loadfile(path))()
+      assert(type(init) == "function", "Expected extension initializer")
+      init(app)
+    end
   end
   extensions.start()
   local available = {}
