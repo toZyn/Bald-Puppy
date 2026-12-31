@@ -62,7 +62,7 @@ local function directory()
   return os.getenv("PI_LUA_AUTH_DIR") or assert(os.getenv("HOME")) .. "/.pi-lua-auth"
 end
 local function store(provider, operation)
-  assert(providers[provider], "Unsupported OAuth provider")
+  assert(providers[provider] or provider:match("^key%.[%w_-]+$"), "Invalid provider")
   local dir = directory()
   assert(dir:sub(1, 1) == "/", "Expected absolute OAuth directory")
   if C.mkdir(dir, 448) ~= 0 then
@@ -91,8 +91,11 @@ local function parse(data)
       and data.expires_in > 0,
     "Invalid OAuth grant"
   )
-  return { access = data.access_token, refresh = data.refresh_token, expires = clock()
-    + data.expires_in * 1000 }
+  return {
+    access = data.access_token,
+    refresh = data.refresh_token,
+    expires = clock() + data.expires_in * 1000,
+  }
 end
 local function pause(seconds, signal)
   local untilTime = clock(1) + seconds * 1000
@@ -131,15 +134,11 @@ function M.login(provider, notify, signal, transport, wait)
     if clock(1) >= deadline or signal.aborted then
       break
     end
-    local payload = transport(
-      config.host .. "/token",
-      {
-        client_id = config.client,
-        device_code = data.device_code,
-        grant_type = "urn:ietf:params:oauth:grant-type:device_code",
-      },
-      signal
-    )
+    local payload = transport(config.host .. "/token", {
+      client_id = config.client,
+      device_code = data.device_code,
+      grant_type = "urn:ietf:params:oauth:grant-type:device_code",
+    }, signal)
     if payload.access_token then
       local credential = parse(payload)
       store(provider, function(path)
@@ -185,6 +184,24 @@ function M.access(provider, signal, transport)
       save(path, data)
     end
     return data.access
+  end)
+end
+function M.key(name)
+  if not name:match("^[%w_-]+$") then
+    return
+  end
+  local file = io.open(directory() .. "/key." .. name .. ".json", "rb")
+  if not file then
+    return
+  end
+  local data = json.decode(file:read("*a"))
+  file:close()
+  return data and data.key
+end
+function M.setKey(name, key)
+  assert(name:match("^[%w_-]+$") and key:match("^%S+$"), "Invalid API key")
+  store("key." .. name, function(path)
+    save(path, { key = key })
   end)
 end
 function M.logout(name)

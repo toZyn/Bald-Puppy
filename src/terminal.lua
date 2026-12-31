@@ -104,7 +104,19 @@ local function ui(app, opts, run, initial, images)
   local lastFrame, oldWidth, oldHeight = {}, 0, 0
   local lastPaint, lastInterrupt = 0, -1000
   local status = "Ready"
-  local menu
+  local menu, panel, login
+  opts.readKey = function(name)
+    login = name
+    return "API key for " .. name .. " · Esc cancel"
+  end
+  local function filter(query)
+    menu.query, menu.items, menu.index = query, {}, 1
+    for _, item in ipairs(menu.all) do
+      if (item.provider .. "/" .. item.id):lower():find(query:lower(), 1, true) then
+        table.insert(menu.items, item)
+      end
+    end
+  end
   local function draw(force)
     local now = clock(1)
     if not force and now - lastPaint < 33 then
@@ -130,8 +142,8 @@ local function ui(app, opts, run, initial, images)
     local function place(i, text, c)
       frame[i] = color(c) .. wrap(clean(text), cols - 1)[1] .. reset
     end
-    local edit = wrap("> " .. input, cols - 1)
-    local before, x = wrap("> " .. input:sub(1, cur - 1), cols - 1)
+    local edit = wrap("> " .. (login and ("*"):rep(#input) or input), cols - 1)
+    local before, x = wrap("> " .. (login and ("*"):rep(cur - 1) or input:sub(1, cur - 1)), cols - 1)
     local height = math.min(#edit, math.max(1, math.floor(rows / 3)))
     local first = math.max(1, #before - height + 1)
     local top = rows - height - 3
@@ -144,7 +156,7 @@ local function ui(app, opts, run, initial, images)
     local stat = require("runtime").stats({ id = "" }, s.messages)
     local model = opts.runtime.model()
     local footer = ("%s  •  %s  ↑%s ↓%s  $%.4f"):format(
-      s.model,
+      opts.pendingModel and "No model" or opts.provider .. "/" .. s.model,
       s.thinkingLevel or "off",
       tokens(stat.tokens.input),
       tokens(stat.tokens.output),
@@ -176,7 +188,7 @@ local function ui(app, opts, run, initial, images)
       if m.role == "user" then
         add("You", 81)
       elseif m.role == "assistant" then
-        add("Pi", 114)
+        add("Bald Puppy", 114)
       elseif m.role == "toolResult" then
         add((m.isError and "✗ " or "✓ ") .. m.toolName, m.isError and 203 or 114)
       end
@@ -219,13 +231,23 @@ local function ui(app, opts, run, initial, images)
       render(s.messages[i])
     end
     if used + #log < top + scroll then
-      table.insert(log, 1, { "Pi  ·  LuaJIT     " .. opts.provider, 81 })
+      if #s.messages <= 1 then
+        add("/model       Choose a model", 252)
+        add("/login       Connect a provider", 252)
+        add("/help        All commands", 252)
+        add("/hotkeys     Keyboard shortcuts", 252)
+      end
+      table.insert(log, 1, { "Bald Puppy", 81 })
       table.insert(log, 2, { "", 245 })
     end
     for i = #groups, 1, -1 do
       for _, line in ipairs(groups[i]) do
         log[#log + 1] = line
       end
+    end
+    if panel then
+      log = {}
+      add(panel, 252)
     end
     scroll = math.min(scroll, math.max(0, #log - top + 2))
     local start = math.max(1, #log - top + 3 - scroll)
@@ -243,11 +265,12 @@ local function ui(app, opts, run, initial, images)
         local item = menu.items[j]
         place(
           top - 1 - visible + i - 1,
-          item and ((j == menu.index and "› " or "  ") .. item.provider .. "/" .. item.id) or "",
+          item and ((j == menu.index and "› " or "  ") .. (item.label or item.provider .. "/" .. item.id))
+            or "",
           j == menu.index and 81 or 248
         )
       end
-      place(top - 1, "Select model · ↑ ↓ Enter · Esc close", 81)
+      place(top - 1, "Search: " .. menu.query .. "  (" .. #menu.items .. ")  ↑↓ Enter Esc", 81)
     end
     local output = { "\27[?25l" }
     for i = 1, rows do
@@ -280,7 +303,9 @@ local function ui(app, opts, run, initial, images)
     if text == "" and not attachments then
       return
     end
-    history[#history + 1] = text
+    if not text:match("^/login%s") then
+      history[#history + 1] = text
+    end
     historyIndex = #history + 1
     scroll = 0
     if running then
@@ -297,10 +322,34 @@ local function ui(app, opts, run, initial, images)
       quit = true
       return
     end
+    panel = nil
+    if text == "/login" or text == "/logout" then
+      local all = {}
+      local auth = require("oauth")
+      for _, label in ipairs(require("models").providers()) do
+        local name = label:match("^%S+")
+        if text == "/login" or auth.key(name) or auth.exists(name) then
+          all[#all + 1] = { provider = name, id = "", label = label }
+        end
+      end
+      if #all == 0 then
+        notice = "No stored credentials"
+        return
+      end
+      menu = { all = all, command = text }
+      filter("")
+      return
+    end
     if text == "/model" then
       local result = action({ type = "get_available_models" })
       if result then
-        menu = { items = result.models, index = 1 }
+        local all = result.models
+        if #all == 0 then
+          notice = "No models. Use /login"
+          return
+        end
+        menu = { all = all }
+        filter("")
       end
       return
     end
@@ -309,8 +358,38 @@ local function ui(app, opts, run, initial, images)
     local ok, message = pcall(run, text, attachments)
     running = false
     notice = ok and (message or "") or tostring(message)
+    if type(notice) == "string" and (notice:find("\n") or #notice >= oldWidth) then
+      panel, notice = notice, "PgUp/PgDn · Esc close"
+      scroll = math.max(0, #wrap(clean(panel), oldWidth - 2) - oldHeight + 6)
+    end
   end
   local function key(ch)
+    if login then
+      if ch == "\27" or ch == "\3" then
+        login = nil
+        setInput("")
+        notice = ""
+      elseif ch == "\r" then
+        local name = login
+        local ok, err = pcall(require("oauth").setKey, name, input)
+        login = nil
+        setInput("")
+        if not ok then
+          notice = tostring(err)
+          return
+        end
+        local m = require("models").default(name)
+        if m and not opts["base-url"] then
+          action({ type = "set_model", provider = name, modelId = m.id })
+        end
+        notice = "Saved credentials for " .. name
+      elseif ch == "\127" or ch == "\8" then
+        setInput(input:sub(1, -2))
+      elseif #ch == 1 and ch:match("%g") then
+        insert(ch)
+      end
+      return
+    end
     notice = ""
     if menu then
       if ch == "\27" then
@@ -321,8 +400,22 @@ local function ui(app, opts, run, initial, images)
         menu.index = math.min(#menu.items, menu.index + 1)
       elseif ch == "\r" then
         local item = menu.items[menu.index]
-        action({ type = "set_model", provider = item.provider, modelId = item.id })
-        menu = nil
+        if item then
+          if menu.command then
+            local command = menu.command
+            menu = nil
+            submit(command .. " " .. item.provider)
+            return
+          end
+          if action({ type = "set_model", provider = item.provider, modelId = item.id }) then
+            notice = item.provider .. "/" .. item.id
+          end
+          menu = nil
+        end
+      elseif ch == "\127" or ch == "\8" then
+        filter(menu.query:sub(1, previous(menu.query, #menu.query + 1) - 1))
+      elseif ch:byte() >= 32 then
+        filter(menu.query .. ch)
       end
     elseif ch == "\3" or ch == "\27" then
       if running then
@@ -341,7 +434,7 @@ local function ui(app, opts, run, initial, images)
         setInput("")
         notice = "Ctrl+C again to exit"
       else
-        scroll = 0
+        panel, scroll = nil, 0
       end
     elseif ch == "\4" and input == "" then
       quit = true

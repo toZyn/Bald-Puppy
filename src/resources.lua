@@ -235,7 +235,7 @@ function M.system(opts, tools, res)
     end
   end
   parts[1] = opts["system-prompt"]
-    or "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code."
+    or "You are a coding assistant running inside Bald Puppy, a coding agent harness. Help users inspect files, run commands, and modify code."
   if not opts["system-prompt"] then
     local available, names = {}, {}
     for _, t in ipairs(tools) do

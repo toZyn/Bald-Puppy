@@ -336,6 +336,7 @@ function M.forProvider(name, custom)
       name == "kimi-coding"
       and not custom
       and not options.apiKey
+      and not require("oauth").key(name)
       and not os.getenv("KIMI_API_KEY")
       and not os.getenv("PI_API_KEY")
     then

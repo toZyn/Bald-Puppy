@@ -24,9 +24,10 @@ install: check
 	install -m 644 examples/extensions/*.lua "$(DESTDIR)$(LIBDIR)/examples/extensions/"
 	printf '%s\n' '#!$(SHELL_PATH)' 'export LUA_CPATH="$(LIBDIR)/rocks/lib/lua/5.1/?.so;$${LUA_CPATH:-;}"' 'exec $(LUAJIT) "$(LIBDIR)/pi.lua" "$$@"' > "$(DESTDIR)$(BINDIR)/pi-lua"
 	chmod 755 "$(DESTDIR)$(BINDIR)/pi-lua"
+	ln -sf pi-lua "$(DESTDIR)$(BINDIR)/bald-puppy"
 
 uninstall:
-	rm -f "$(DESTDIR)$(BINDIR)/pi-lua"
+	rm -f "$(DESTDIR)$(BINDIR)/pi-lua" "$(DESTDIR)$(BINDIR)/bald-puppy"
 	rm -rf "$(DESTDIR)$(LIBDIR)"
 
 DEB_OUTPUT ?= $(CURDIR)/pi-lua_amd64.deb

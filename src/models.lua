@@ -66,13 +66,86 @@ local function load(name)
   cache[name] = index
   return index
 end
+local defaults = {
+  { "ant-ling", "Ling-3.1-flash" },
+  { "anthropic", "claude-opus-5-5" },
+  { "openai", "gpt-6.2-sol" },
+  { "nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+  { "deepseek", "deepseek-v4-pro" },
+  { "google", "gemini-4-argon" },
+  { "openrouter", "moonshotai/kimi-k2.7-code" },
+  { "vercel-ai-gateway", "zai/glm-5.3" },
+  { "xai", "grok-4.7" },
+  { "groq", "openai/gpt-oss-120b" },
+  { "cerebras", "gpt-oss-120b" },
+  { "zai", "glm-5.3" },
+  { "zai-coding-cn", "glm-5.3" },
+  { "minimax", "MiniMax-M3" },
+  { "minimax-cn", "MiniMax-M3" },
+  { "moonshotai", "kimi-k2.7-code" },
+  { "moonshotai-cn", "kimi-k2.7-code" },
+  { "huggingface", "moonshotai/Kimi-K2.7-Code" },
+  { "fireworks", "accounts/fireworks/models/kimi-k3" },
+  { "together", "moonshotai/Kimi-K3" },
+  { "baseten", "zai-org/GLM-5.3" },
+  { "opencode", "kimi-k3.1-pro" },
+  { "opencode-go", "kimi-k3.1-pro" },
+  { "kimi-coding", "kimi-for-coding" },
+  { "meta", "muse-spark-1.3" },
+  { "qwen-token-plan", "qwen3.8-max" },
+  { "qwen-token-plan-cn", "qwen3.8-max" },
+  { "qwen-token-plan-individual", "qwen3.8-max" },
+  { "qwen-token-plan-individual-cn", "qwen3.8-max" },
+  { "xiaomi", "mimo-v2.6-pro" },
+  { "xiaomi-token-plan-cn", "mimo-v2.6-pro" },
+  { "xiaomi-token-plan-ams", "mimo-v2.6-pro" },
+  { "xiaomi-token-plan-sgp", "mimo-v2.6-pro" },
+}
+function M.default(provider)
+  local list = M.list(nil, true)
+  local first
+  for _, m in ipairs(list) do
+    if not provider or m.provider == provider then
+      first = m
+      break
+    end
+  end
+  for _, d in ipairs(defaults) do
+    if not provider or provider == d[1] then
+      for _, m in ipairs(list) do
+        if m.provider == d[1] and m.id == d[2] then
+          return m
+        end
+      end
+    end
+  end
+  return first
+end
+function M.known(name)
+  return sources[name] or name == "ollama" or name == "llama.cpp" or name == "openai-responses"
+end
+function M.providers()
+  local list = {}
+  for name, env in pairs(sources) do
+    list[#list + 1] = name
+      .. "  ·  "
+      .. ((os.getenv(env) or require("oauth").key(name)) and "configured" or env)
+  end
+  table.sort(list)
+  return list
+end
 function M.get(name, id)
   return load(name)[id]
 end
 function M.list(query, available)
   local out = {}
   for provider, env in pairs(sources) do
-    if not available or os.getenv(env) or require("oauth").exists(provider) then
+    if
+      not available
+      or os.getenv(env)
+      or require("oauth").exists(provider)
+      or require("oauth").key(provider)
+    then
       for _, m in pairs(load(provider)) do
         local key = provider .. "/" .. m.id
         if not query or key:lower():find(query:lower(), 1, true) then
@@ -118,7 +191,7 @@ function M.resolve(name, id, custom)
     if custom then
       token = os.getenv("PI_API_KEY")
     elseif env then
-      token = os.getenv(env) or os.getenv("PI_API_KEY")
+      token = os.getenv(env) or require("oauth").key(name) or os.getenv("PI_API_KEY")
     end
   end
   return protocol, base, token, model

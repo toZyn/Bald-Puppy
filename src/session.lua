@@ -164,6 +164,15 @@ local function open(path, resume, parentSession)
     append(row)
     index(row)
   end
+  function session.lastModel()
+    local row = byId[session.leafId]
+    while row do
+      if row.type == "model_change" then
+        return row
+      end
+      row = byId[row.parentId]
+    end
+  end
   function session.latest(kind)
     local row = byId[session.leafId]
     while row do

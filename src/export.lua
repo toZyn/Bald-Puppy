@@ -8,10 +8,10 @@ return function(session, messages, path)
   path = path or ("pi-" .. session.id .. ".html")
   assert(type(path) == "string" and not path:find("%z"), "Invalid output path")
   local out = {
-    [1] = [[<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><title>Pi session</title>
+    [1] = [[<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><title>Bald Puppy session</title>
 <style>body{font:16px/1.55 system-ui;max-width:54rem;margin:5vh auto;padding:0 1rem;background:#12161c;color:#ecf0f5}h2{color:#75ddc8;font-size:1rem}article{border-top:1px solid #38434e}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.875rem}.user h2{color:#90bbff}.toolResult{color:#adbac9}</style><main>]],
   }
-  table.insert(out, "<h1>" .. escape(session.name or "Pi session") .. "</h1>")
+  table.insert(out, "<h1>" .. escape(session.name or "Bald Puppy session") .. "</h1>")
   for _, m in ipairs(messages) do
     local role = escape(m.role)
     table.insert(out, '<article class="' .. role .. '"><h2>' .. role .. "</h2>")

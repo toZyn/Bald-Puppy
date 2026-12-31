@@ -2,6 +2,9 @@ local compact = require("compact")
 local M = {}
 M.names = {
   "/help",
+  "/login",
+  "/logout",
+  "/hotkeys",
   "/export",
   "/new",
   "/session",
@@ -24,7 +27,31 @@ function M.run(line, opts, app, session, reset, prompt, images)
   end
   if line:sub(1, 1) == "!" then
     local exclude = line:sub(1, 2) == "!!"
-    return runtime.command({ type = "bash", command = line:sub(exclude and 3 or 2), excludeFromContext = exclude }).output
+    return runtime.command({
+      type = "bash",
+      command = line:sub(exclude and 3 or 2),
+      excludeFromContext = exclude,
+    }).output
+  end
+  if cmd == "/login" or cmd == "/logout" then
+    if rest == "" then
+      return cmd .. " <provider>\n" .. table.concat(require("models").providers(), "\n")
+    end
+    assert(require("models").known(rest) and rest:match("^[%w_-]+$"), "Unknown provider")
+    if cmd == "/login" then
+      assert(opts.readKey, "Set the provider environment variable or use the interactive terminal")
+      return opts.readKey(rest)
+    end
+    local auth = require("oauth")
+    auth.logout("key." .. rest)
+    if auth.exists(rest) then
+      auth.logout(rest)
+    end
+    app.options.streamFn = require("provider").forProvider(opts.provider, opts["base-url"])
+    return "Removed saved credentials for " .. rest
+  end
+  if cmd == "/hotkeys" then
+    return "Ctrl+L  Select model\nCtrl+P  Cycle models\nShift+Tab  Thinking level\nCtrl+O  Tool details\nCtrl+T  Thinking text\nEsc  Cancel\nCtrl+D  Exit"
   end
   if cmd == "/help" then
     return table.concat(opts.commands, "  ")
@@ -66,7 +93,7 @@ function M.run(line, opts, app, session, reset, prompt, images)
       return opts.provider .. "/" .. app.state.model
     end
     local name, id = rest:match("^([^/]+)/(.+)$")
-    if not name or not require("models").get(name, id) then
+    if not name or not require("models").known(name) then
       name, id = opts.provider, rest
     end
     runtime.command({ type = "set_model", provider = name, modelId = id })

@@ -87,12 +87,21 @@ function M.attach(app, opts, getSession, replace)
     end
     error("Unsupported thinking level: " .. tostring(level))
   end
-  local function setModel(name, id)
+  local function setModel(name, id, restore)
     assert(not opts["base-url"] or name == opts.provider, "Custom URL is bound to one provider")
     models.resolve(name, id, opts["base-url"])
     local stream = provider.forProvider(name, opts["base-url"])
-    getSession().record({ type = "model_change", modelId = id, provider = name })
+    if not restore then
+      getSession().record({ type = "model_change", modelId = id, provider = name })
+    end
     s.model, opts.provider, app.options.streamFn = id, name, stream
+    opts.model, opts.pendingModel = id, nil
+    local first = s.messages[1]
+    if first and first.role == "system" and type(first.content) == "string" then
+      first.content = first.content:gsub("<model>.-</model>", function()
+        return "<model>\nYou are powered by the model " .. id .. " (provider: " .. name .. ").\n</model>"
+      end, 1)
+    end
     return current()
   end
   local function available()
@@ -105,7 +114,9 @@ function M.attach(app, opts, getSession, replace)
         return list
       end
     end
-    list[#list + 1] = current()
+    if not opts.pendingModel then
+      list[#list + 1] = current()
+    end
     return list
   end
   local shell
@@ -203,7 +214,7 @@ function M.attach(app, opts, getSession, replace)
     end
     assert(not s.isStreaming, "Agent busy")
     if k == "set_model" then
-      return setModel(cmd.provider, cmd.modelId)
+      return setModel(cmd.provider, cmd.modelId, cmd.restore)
     end
     if k == "cycle_model" then
       local list = available()

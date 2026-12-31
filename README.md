@@ -1,4 +1,4 @@
-# Pi Agent para LuaJIT
+# Bald Puppy
 
 Adaptación de [Pi 1.12.0, revisión 58ac65d](https://github.com/earendil-works/pi/tree/58ac65df2476a35430267a9d0c77fb9f9cb9a5a4). Licencia MIT. La compatibilidad es parcial. Esta rama todavía no está validada para producción.
 
@@ -10,7 +10,7 @@ Probado en Debian 13 y Alpine Linux 3.21 en x86-64, con LuaJIT 2.1 y lua-cjson. 
 sudo apt install luajit lua-cjson libcurl4t64 libunistring5 bash coreutils ripgrep util-linux findutils make
 make install
 export PATH="$HOME/.local/bin:$PATH"
-pi-lua --help
+bald-puppy
 ```
 
 En Alpine Linux instala las dependencias con `apk add luajit lua5.1-cjson libcurl libunistring bash coreutils ripgrep util-linux findutils make` y ejecuta `make install`. `make check` comprueba LuaJIT, cjson, libcurl y Bash antes de instalar. `make uninstall` elimina la instalación del prefijo elegido. Se pueden definir `PREFIX`, `BINDIR`, `LIBDIR`, `LUAJIT` y `SHELL_PATH` para adaptarlos al entorno.
@@ -22,6 +22,8 @@ En Android y otros sistemas que usan Bionic, la compatibilidad todavía no está
 También puedes invocar `luajit src/pi.lua` desde la raíz del repositorio. La instalación usa `~/.local/bin/pi-lua` y `~/.local/lib/pi-lua`. Admite `make install PREFIX=/ruta`.
 
 ## Uso
+
+Ejecuta `bald-puppy` o `pi-lua` para abrir la interfaz. Puedes empezar sin conexión. Usa `/login` para consultar los proveedores, `/login nombre` para guardar una clave en texto claro con permisos 0600 en `~/.pi-lua-auth`, `/logout nombre` para eliminarla, `/model` para buscar entre modelos disponibles y `/model ollama/qwen` para elegir un modelo local por nombre. El catálogo incluye modelos que requieren credenciales. Pulsa Esc para cerrar el selector. Usa `/session`, `/hotkeys` y `/help` para explorar los controles.
 
 El modelo debe estar disponible en el servidor elegido. El siguiente ejemplo presupone que Ollama ya sirve un modelo llamado qwen2.5-coder.
 

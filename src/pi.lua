@@ -11,7 +11,8 @@ local models = require("models")
 local resources = require("resources")
 
 local help = [[
-pi [options] [prompt]
+Bald Puppy
+bald-puppy [options] [prompt]
   -p, --print              Run one prompt
   --mode text|json|rpc     Text, JSONL events or RPC on stdin
   --provider NAME          ollama, llama.cpp, openai, openai-responses, anthropic, google
@@ -166,21 +167,27 @@ local function main()
   if retry.enabled == false then
     opts.noRetry = true
   end
-  if opts.provider == "llama.cpp" or (opts.provider == "ollama" and not opts.model) then
+  local interactive = not opts.print and opts.mode == "text"
+  local fixed = explicit.provider or os.getenv("PI_PROVIDER") or settings.defaultProvider or opts["base-url"]
+  if opts.model then
+    local name, id = opts.model:match("^([^/]+)/(.+)$")
+    if name and (not fixed or name == opts.provider) and models.known(name) then
+      opts.provider, opts.model = name, id
+    end
+  elseif not fixed or (opts.provider ~= "ollama" and opts.provider ~= "llama.cpp") then
+    local m = models.default(fixed and opts.provider or nil)
+    if m then
+      opts.provider, opts.model = m.provider, m.id
+    end
+  end
+  if not opts.model and interactive then
+    opts.pendingModel = true
+    opts.model = "Select model"
+  elseif not opts.model and (opts.provider == "ollama" or opts.provider == "llama.cpp") then
     opts.localModels = require("local_models").list(opts.provider, opts["base-url"])
-    if not opts.model and #opts.localModels > 0 then
-      opts.model = opts.localModels[1].id
-    end
+    opts.model = opts.localModels[1] and opts.localModels[1].id
   end
-  if not opts.model then
-    local available = models.list(nil, true)
-    for _, model in ipairs(available) do
-      if model.provider == opts.provider then
-        opts.model = model.id
-        break
-      end
-    end
-  end
+  assert(opts.model and opts.model ~= "", "Select a model with --model provider/id")
   assert(opts.model and opts.model ~= "", "Set PI_MODEL or --model")
   assert(opts.mode == "text" or opts.mode == "json" or opts.mode == "rpc", "Invalid output mode")
   local max = tonumber(opts["max-turns"] or math.huge)
@@ -198,7 +205,9 @@ local function main()
   if not explicit.tools and settings.codemode and settings.codemode.mode == "on" then
     seen.codemode = true
   end
-  models.resolve(opts.provider, opts.model, opts["base-url"])
+  if not opts.pendingModel then
+    models.resolve(opts.provider, opts.model, opts["base-url"])
+  end
   local stream = provider.forProvider(opts.provider, opts["base-url"])
   local session = openSession(opts.session, opts.resume)
   opts.session = session.path or nil
@@ -317,6 +326,18 @@ local function main()
     end
     io.flush()
   end)
+  if
+    not explicit.model
+    and not explicit.provider
+    and not opts["base-url"]
+    and not os.getenv("PI_MODEL")
+    and not os.getenv("PI_PROVIDER")
+  then
+    local saved = session.lastModel()
+    if saved and models.known(saved.provider) then
+      runtime.command({ type = "set_model", provider = saved.provider, modelId = saved.modelId, restore = true })
+    end
+  end
   local function prompt(input, images)
     turns = 0
     local command, args = input:match("^(/[%w_%-]+)%s*(.*)$")
@@ -342,6 +363,18 @@ local function main()
     if change and change.action == "transform" then
       input = change.text
       images = change.images or images
+    end
+    if opts.pendingModel then
+      if fixed and (opts.provider == "ollama" or opts.provider == "llama.cpp") then
+        local ok, list = pcall(require("local_models").list, opts.provider, opts["base-url"])
+        if ok and list[1] then
+          opts.localModels = list
+          runtime.command({ type = "set_model", provider = opts.provider, modelId = list[1].id })
+        end
+      end
+      if opts.pendingModel then
+        return "No model selected. Use /login or /model provider/id."
+      end
     end
     input = resources.transform(input, res)
     local first = app.state.messages[1]
@@ -423,7 +456,6 @@ local function main()
   local function run(line, attachments)
     return commands.run(line, opts, app, session, reset, prompt, attachments)
   end
-  local interactive = not opts.print and opts.mode == "text"
   local initial = table.concat(words, " ")
   if interactive and require("terminal").available() then
     require("terminal").run(app, opts, run, initial, images)

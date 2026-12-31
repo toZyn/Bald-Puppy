@@ -89,7 +89,7 @@ function M.connect(app, name, cfg)
   local function setup()
     call(
       "initialize",
-      { protocolVersion = "2025-06-18", capabilities = {}, clientInfo = { name = "pi-lua", version = "1.12.0" } }
+      { protocolVersion = "2025-06-18", capabilities = {}, clientInfo = { name = "Bald Puppy", version = "1.12.0" } }
     )
     send({ jsonrpc = "2.0", method = "notifications/initialized" }, {})
     local cursor, used = nil, {}
