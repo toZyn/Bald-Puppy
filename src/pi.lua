@@ -549,6 +549,31 @@ local function main(previous)
           replacement.content = before.systemPrompt
           messages[1] = replacement
         end
+        -- Only change the provider request. Preserve the cancelled turn on disk
+        -- and keep any completed tool calls and their results in context.
+        local previous, total = 0, #messages
+        for i, m in ipairs(messages) do
+          if m.role == "assistant" and m.stopReason == "aborted" then
+            if previous > 0 and messages[previous].role == "user" then
+              messages[previous] = nil
+              previous = previous - 1
+            else
+              previous = previous + 1
+              messages[previous] = {
+                role = "assistant",
+                timestamp = m.timestamp,
+                stopReason = "stop",
+                content = { { type = "text", text = "[Request cancelled after tool activity.]" } },
+              }
+            end
+          else
+            previous = previous + 1
+            messages[previous] = m
+          end
+        end
+        for i = total, previous + 1, -1 do
+          messages[i] = nil
+        end
         if transform then
           messages = transform(messages, signal)
         end
@@ -591,8 +616,13 @@ local function main(previous)
       error(app.state.errorMessage, 0)
     end
     local last = app.state.messages[#app.state.messages]
+    -- Only an explicit request may turn plain prose into a picker. Otherwise
+    -- a list followed by Enter could send model-generated text as user input.
+    local request = input:lower():gsub("ú", "u")
+    local wantsQuestion = request:match("^%s*ask me%f[%W]") or request:match("^%s*preguntame%f[%W]")
     if
-      opts.ask
+      wantsQuestion
+      and opts.ask
       and opts.selected.ask_user
       and not answered
       and not opts.asked
@@ -616,18 +646,11 @@ local function main(previous)
         if option and #choices < 8 then
           choices[#choices + 1] = option
         end
-        if not question then
+        if not option and not question then
           question = line:match("([^\n]+%?)%s*$")
         end
       end
-      local explicitQuestion = input:lower():find("ask me", 1, true) or input:lower():match("preg[uú]+ntame")
-      if explicitQuestion and not question then
-        question = "What would you like to work on?"
-      end
-      if explicitQuestion and #choices == 0 and question == "What would you like to work on?" then
-        choices = { "Build a feature", "Fix a bug", "Review code" }
-      end
-      if question and (#choices >= 2 or explicitQuestion) and not visible:find("```", 1, true) then
+      if question and not visible:find("```", 1, true) then
         local reply = opts.ask({ question = question, options = choices }, {})
         return prompt(reply, nil, true)
       end

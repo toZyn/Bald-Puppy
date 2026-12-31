@@ -76,9 +76,11 @@ bald-puppy --help
 
 Assistant replies support headings, bold, emphasis, strikethrough, inline and fenced code, quotes, lists, task markers, links and simple pipe tables. Tables use labeled rows to fit narrow terminals. Tagged thinking is filtered from the transcript view. Unmarked text cannot be reliably distinguished from a final answer. Display filtering does not redact session files.
 
-The puppy stays in the conversation header and reacts to the agent writing, running tools, searching, waiting for an answer and resting. Typing in the editor leaves the puppy alone. Very small terminals use a compact header. Each reply ends with one tool summary when applicable, followed by a divider. The header shows the selected model, enabled tool count, session call count and agent status. Successful edits include a red and green preview. Ctrl+O expands details. The streaming parser stops repeated long prose paragraphs and displays a warning.
+The puppy stays in the conversation header and reacts to the agent writing, running tools, searching, waiting for an answer and resting. Typing in the editor leaves the puppy alone. Short terminals use a four-row header. Each completed reply ends with one tool summary when applicable, followed by a divider. Individual tool arguments stay collapsed during streaming. The header shows the selected model, enabled tool count, session call count and agent status. Successful edits include a red and green preview. Ctrl+O expands details. The streaming parser stops repeated long prose paragraphs and displays a warning.
 
 Use `/motion` to toggle animation or start with `NO_MOTION=1 bald-puppy`. Set `NO_COLOR=1` for monochrome output.
+
+Esc marks interrupted answers as `Cancelled`. The session keeps partial text for review. Subsequent model requests omit a cancelled prompt and its partial reply if no tool round intervened. Completed tool activity stays in context.
 
 ### Inspecting tool calls
 
@@ -101,7 +103,7 @@ Use `/scoped-models openai/*,anthropic/*` to restrict model cycling and `/scoped
 The default set includes `read`, `bash`, `edit`, `write` and `web_search`. The terminal adds `ask_user`. Skill discovery adds `load_skill` when skills exist. A custom `defaultTools` list in `settings.json` or an explicit `--tools` selection overrides these defaults.
 
 - **Web search** uses DuckDuckGo Lite with a Bing RSS fallback over HTTPS without a search API key. Run `/search LuaJIT` directly in the terminal even before connecting a model. The query goes to DuckDuckGo and, if it returns no usable links, to Bing. Repeated queries and consecutive failures are limited within a request. Keep secrets out of queries. The agent receives up to ten titles, links and snippets. These are untrusted search results. Availability, relevance and rate limits depend on the public service. Search does not retrieve the full linked pages.
-- **Questions** let the model request a decision in the interactive terminal. Use `/ask about the deployment` to request a model-generated question. For a specific choice, type `/ask Which target? | Local | Staging` to open the picker directly. Select an option with the arrows and Enter or type a custom response. Esc cancels the turn. Answers return to the model as tool results and can be saved in the session. Never type credentials into a model question.
+- **Questions** let the model request a decision in the interactive terminal. Ordinary numbered lists remain text. Use `/ask about the deployment` to request a model-generated question. For a specific choice, type `/ask Which target? | Local | Staging` to open the picker directly. Select an option with the arrows and Enter or type a custom response. Esc cancels the turn. Answers return to the model as tool results and can be saved in the session. Never type credentials into a model question.
 - **Additional tools** include `find`, `grep`, `ls`, `tool_search` and `codemode`. Use a model that supports tool calls. The model decides when to call an available tool.
 
 ## Configuration

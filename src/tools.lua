@@ -63,7 +63,19 @@ end
 
 local function edit(a)
   local original = readAll(a.path)
+  for i, item in ipairs(a.edits) do
+    if item.oldText == item.newText then
+      fail(
+        ("Edit %d has identical oldText and newText. Put the original and replacement in the same edit. No file was changed."):format(
+          i
+        )
+      )
+    end
+  end
   local updated = require("edit").apply(original, a.edits)
+  if updated == original then
+    fail("No changes to " .. a.path)
+  end
   if readAll(a.path) ~= original then
     fail("File changed during edit")
   end
@@ -146,14 +158,20 @@ add(
     return "Successfully wrote to " .. a.path
   end
 )
-add("edit", "Apply unique, exact, non-overlapping replacements in one file.", {
-  path = nonempty,
-  edits = {
-    type = "array",
-    minItems = 1,
-    items = object({ oldText = nonempty, newText = str }, { "oldText", "newText" }),
+add(
+  "edit",
+  "Apply exact, unique replacements. To replace A with B, send one edit with oldText A and newText B. Read the file first if unsure.",
+  {
+    path = nonempty,
+    edits = {
+      type = "array",
+      minItems = 1,
+      items = object({ oldText = nonempty, newText = str }, { "oldText", "newText" }),
+    },
   },
-}, { "path", "edits" }, edit)
+  { "path", "edits" },
+  edit
+)
 registry.bash = {
   name = "bash",
   description = "Run a Bash command. Optional timeout in seconds.",

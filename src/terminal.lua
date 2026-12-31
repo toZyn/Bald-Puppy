@@ -277,7 +277,8 @@ local function ui(app, opts, run, initial, images)
     })[state]
     if h >= 7 then
       if w >= 28 and h >= 15 then
-        local art = mascot(state, phase, rgb)
+        local compact = h < 30
+        local art = mascot(state, phase, rgb, compact)
         header = #art
         local info = {
           "Bald Puppy",
@@ -287,10 +288,27 @@ local function ui(app, opts, run, initial, images)
           stat.toolCalls > 0 and "/calls" or "/help",
           "● " .. label,
         }
+        if compact then
+          info = {
+            "Bald Puppy",
+            modelName,
+            ("%d tool%s · %d call%s"):format(
+              #s.tools,
+              #s.tools == 1 and "" or "s",
+              stat.toolCalls,
+              stat.toolCalls == 1 and "" or "s"
+            ),
+            "● " .. label,
+          }
+        end
         for i, line in ipairs(art) do
           raw(
             margin + i,
-            line .. reset .. "  " .. color(i == 1 and 81 or i == 6 and 114 or 245) .. clip(info[i], w - 18)
+            line
+              .. reset
+              .. "  "
+              .. color(i == 1 and 81 or i == header and 114 or 245)
+              .. clip(info[i], w - (compact and 14 or 18))
           )
         end
       else
@@ -301,7 +319,7 @@ local function ui(app, opts, run, initial, images)
     local offset = margin + header + (h >= 22 and 1 or 0)
     local top = rows - 4
     local available = math.max(0, top - offset - 2)
-    local rule = rail(w, running and phase or 0)
+    local rule = rail(w, 0)
     raw(top, rule)
     raw(top + 2, rule)
     local value = menu and menu.query or login and ("•"):rep(#input) or input:gsub("\n", "↵")
@@ -448,13 +466,23 @@ local function ui(app, opts, run, initial, images)
         add("You", 245)
         log[#log].speaker = "user"
       elseif m.role == "assistant" then
-        local visible = m.errorMessage or thinking or expanded or type(m.content) == "string"
+        local visible = m.stopReason == "aborted"
+          or m.stopReason == "length"
+          or m.errorMessage
+          or thinking
+          or expanded
+          or type(m.content) == "string"
         if not visible then
           for _, b in ipairs(m.content or {}) do
             if
               (b.type == "text" and md.visible(b.text) ~= "")
               or b.type == "image"
-              or (b.type == "toolCall" and (b.name == "edit" or not completed[b.id]))
+              or (
+                b.type == "toolCall"
+                and b.name == "edit"
+                and completed[b.id]
+                and not completed[b.id].isError
+              )
             then
               visible = true
               break
@@ -485,7 +513,10 @@ local function ui(app, opts, run, initial, images)
       for _, b in ipairs(blocks or {}) do
         if b.type == "text" then
           local body = markdown(b.text, m.role)
-          if m.role == "assistant" then
+          if m.role == "toolResult" and m.isError and not expanded then
+            local brief = body:gsub("^.-%.lua:%d+:%s*", ""):match("^[^\n]*")
+            add(m.toolName .. " failed · " .. clip(brief, math.max(30, w * 2)), 203)
+          elseif m.role == "assistant" then
             richText(body)
           else
             if body ~= "" then
@@ -501,7 +532,7 @@ local function ui(app, opts, run, initial, images)
           and not completed[b.id].isError
         then
           diff(b.arguments)
-        elseif b.type == "toolCall" and (expanded or not completed[b.id]) then
+        elseif b.type == "toolCall" and expanded then
           local ok, custom =
             pcall(opts.renderTool, b.name, "renderCall", b.arguments, { expanded = expanded })
           local args = b.arguments or {}
@@ -516,7 +547,11 @@ local function ui(app, opts, run, initial, images)
           add("[" .. b.mimeType .. "]", 245)
         end
       end
-      if m.errorMessage then
+      if m.stopReason == "aborted" then
+        add("Cancelled", 245)
+      elseif m.stopReason == "length" then
+        add("Response stopped at the model output limit.", 203)
+      elseif m.errorMessage then
         add(m.errorMessage, 203)
       end
     end
@@ -569,7 +604,7 @@ local function ui(app, opts, run, initial, images)
           if speaker ~= "assistant" then
             return
           end
-          if #items > 0 then
+          if complete and #items > 0 then
             local text, failed = require("calls").summary(items)
             for i, line in ipairs(wrap(clean(text), math.max(2, w - 10), true)) do
               add((i == 1 and "  ╰┈➤ " or "      ") .. line, failed and 203 or 245)
@@ -591,6 +626,7 @@ local function ui(app, opts, run, initial, images)
                 end
                 speaker = who
                 add(who == "user" and "› You" or "✎ Bald Puppy", who == "user" and 245 or 81)
+                log[#log].heading = who
               elseif line.speaker and #items > 0 and log[#log][1] ~= "✎ Bald Puppy" then
                 add("", 245)
               end
@@ -625,6 +661,15 @@ local function ui(app, opts, run, initial, images)
     end
     scroll = math.min(scroll, math.max(0, #log - available))
     local first = math.max(1, #log - available + 1 - scroll)
+    -- Avoid a stray tail of an older reply above a complete message on mobile.
+    if not panel and scroll == 0 and first > 1 and available >= 6 then
+      for j = first, math.min(first + 3, #log) do
+        if log[j].heading then
+          first = j
+          break
+        end
+      end
+    end
     if question then
       local lines = wrap(clean(question.title), w - 4, true)
       local show = math.min(#lines, math.max(0, available - 1))
@@ -721,7 +766,8 @@ local function ui(app, opts, run, initial, images)
     if not running or question then
       output[#output + 1] = location(top + 1, pad + 4 + x) .. "\27[?25h"
     end
-    io.write(table.concat(output))
+    -- Commit changed rows together on terminals supporting synchronized updates.
+    io.write("\27[?2026h" .. table.concat(output) .. "\27[?2026l")
     io.flush()
   end
   local function setInput(text)
@@ -915,6 +961,9 @@ local function ui(app, opts, run, initial, images)
   end
   local function key(ch)
     if question then
+      if question.done then
+        return
+      end
       if ch:match("^\27%[<") then
         return
       end
@@ -1174,6 +1223,9 @@ local function ui(app, opts, run, initial, images)
         else
           local old = input
           key(ch)
+          if question and question.done then
+            break
+          end
           if old ~= input and not question and not menu and not login and input ~= dismissed then
             if input ~= "" or old ~= "/help" then
               palette = input:match("^/%S*$") ~= nil
@@ -1246,7 +1298,7 @@ function M.run(...)
   io.write("\27[?1049h\27[?2004h\27[?1000h\27[?1006h")
   local ok, why = pcall(ui, ...)
   C.tcsetattr(0, 0, saved)
-  io.write("\27[0m\27[?25h\27[?1006l\27[?1000l\27[?2004l\27[?1049l")
+  io.write("\27[?2026l\27[0m\27[?25h\27[?1006l\27[?1000l\27[?2004l\27[?1049l")
   io.flush()
   if not ok then
     error(why, 0)

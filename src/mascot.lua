@@ -30,12 +30,70 @@ local sprite = {
   "...hhhhhhhhhhhhk",
 }
 local cache = {}
-return function(state, frame, rgb)
+return function(state, frame, rgb, compact)
   local beat = math.floor(frame / 3) % 4
   local eyes = state == "sleep" or state == "idle" and frame % 56 >= 54
-  local id = state .. beat .. tostring(eyes) .. tostring(rgb)
+  local id = state .. beat .. tostring(eyes) .. tostring(rgb) .. tostring(compact)
   if cache[id] then
     return cache[id]
+  end
+  if compact then
+    local symbol = ({ waiting = "?", error = "!", sleep = "z", thinking = ("."):rep(beat % 3 + 1) })[state]
+      or ""
+    local left = state == "typing" and beat % 2 == 0
+    if not rgb then
+      local face = eyes and "- -" or "• •"
+      local rows = {
+        "  /‾‾‾\\ " .. symbol,
+        " / " .. face .. " \\",
+        "(_ ᴥ _)╭───╮",
+        "  " .. (left and "ᵕ o" or "o ᵕ") .. "──┴───┘",
+      }
+      for i, row in ipairs(rows) do
+        local _, n = row:gsub("[^\128-\191]", "")
+        rows[i] = row .. (" "):rep(12 - n)
+      end
+      cache[id] = rows
+      return rows
+    end
+    local px = {
+      "..EfffEE....",
+      ".EfFFFFfE...",
+      "EefnFFnfe...",
+      "Eefnwwnfe...",
+      ".efwnnwfssss",
+      "..FwbbFsddds",
+      ".eefccfsdcds",
+      "..hhhhhhhhhh",
+    }
+    local function point(x, y)
+      if eyes and (x == 4 or x == 7) and y == 3 then
+        return "F"
+      end
+      if y == 1 and x >= 10 and x < 10 + #symbol then
+        return state == "error" and "b" or "g"
+      end
+      if y == 6 and state == "search" and x == 9 + beat % 3 then
+        return "c"
+      end
+      if y == 6 and state == "tool" and x >= 9 and x <= 9 + beat % 3 then
+        return "g"
+      end
+      if y == 7 and x == (left and 4 or 7) then
+        return "w"
+      end
+      return px[y]:sub(x, x)
+    end
+    local rows = {}
+    for y = 1, 8, 2 do
+      local row = ""
+      for x = 1, 12 do
+        row = row .. "\27[38;2;" .. palette[point(x, y)] .. "m\27[48;2;" .. palette[point(x, y + 1)] .. "m▀"
+      end
+      rows[#rows + 1] = row
+    end
+    cache[id] = rows
+    return rows
   end
   if not rgb then
     local symbol = ({ thinking = "...", waiting = "?", sleep = "Zz", error = "!", search = "o", tool = "+" })[state]
