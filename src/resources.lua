@@ -314,6 +314,14 @@ function M.system(opts, tools, res)
       (#names > 0 and table.concat(names, "\n") or "(none)") .. "\n\nAdditional tools may be available."
     )
     local rules = {}
+    if available.ask_user then
+      rules[#rules + 1] =
+        "When asked to ask a question, or when a user decision is needed, call ask_user immediately with a clear question and 2–5 meaningful options. Do not just list the choices in chat. Never request secrets."
+    end
+    if available.web_search then
+      rules[#rules + 1] =
+        "Use web_search for current public information. Cite relevant URLs. If searches fail, say so once and stop. Never loop over the same query."
+    end
     if available.bash and not (available.find or available.ls or available.grep) then
       rules[#rules + 1] = "Use bash for file operations like ls, rg, find"
     end

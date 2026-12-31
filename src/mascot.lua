@@ -1,59 +1,106 @@
--- Each cell combines two vertical pixels. Keep the silhouette legible at 12 columns.
-local colors = {
-  ["."] = "26;29;34",
-  e = "142;99;77",
-  E = "193;140;101",
-  f = "245;216;169",
-  F = "255;236;201",
-  w = "255;250;235",
-  n = "45;39;40",
-  b = "232;152;132",
-  c = "104;200;183",
-  g = "250;199;102",
+-- A 16 x 12 sprite, drawn in pairs of pixels per terminal cell.
+local palette = {
+  ["."] = "16;17;20",
+  e = "125;74;50",
+  E = "196;121;70",
+  f = "242;178;110",
+  F = "255;217;163",
+  w = "255;245;223",
+  n = "36;28;29",
+  b = "249;144;126",
+  c = "113;223;195",
+  g = "255;201;110",
+  s = "124;139;163",
+  d = "55;66;86",
+  k = "87;102;126",
+  h = "193;207;226",
 }
-local face = {
-  "...EEffEE...",
-  ".EEffffffEE.",
-  "EEfffFFfffEE",
-  "EefffFFfffeE",
-  "EefwnFFnwfeE",
-  "eefnnFFnnfee",
-  ".ebFwwwwFbe.",
-  "..FwwnnwwF..",
-  "...FwnnwF...",
-  "...cFbbFc...",
-  "....ccgc....",
-  "......g.....",
+local sprite = {
+  "..EEffffEE......",
+  ".EEfffFFfEE.....",
+  "EEefffFFffeE....",
+  "EeewnFFFnweE....",
+  "EeennFFFnnEE....",
+  ".efwwwnnwwf.....",
+  "..FwwwbbwwF.....",
+  "..Effcccccssssss",
+  ".EEffFffFsdhhhhs",
+  ".eFwwffwwsddddds",
+  ".eeFFwwFFsddcdds",
+  "...hhhhhhhhhhhhk",
 }
 local cache = {}
 return function(state, frame, rgb)
-  local blink = state == "sleep" or frame % 72 >= 69
-  local active = state == "typing" and frame % 10 < 5
-  local id = tostring(blink) .. tostring(active) .. tostring(rgb)
+  local beat = math.floor(frame / 3) % 4
+  local eyes = state == "sleep" or state == "idle" and frame % 56 >= 54
+  local id = state .. beat .. tostring(eyes) .. tostring(rgb)
   if cache[id] then
     return cache[id]
   end
-  local lines = {}
+  if not rgb then
+    local symbol = ({ thinking = "...", waiting = "?", sleep = "Zz", error = "!", search = "o", tool = "+" })[state]
+      or ""
+    local eyesText = eyes and "- -" or "• •"
+    local screen = state == "search" and (" "):rep(beat) .. "o" .. (" "):rep(3 - beat)
+      or state == "tool" and ("="):rep(beat + 1) .. (" "):rep(3 - beat)
+      or " <> "
+    local rows = {
+      "  /‾‾‾‾‾\\  " .. symbol,
+      " /| " .. eyesText .. " |\\",
+      "(_|  ᴥ  |_)",
+      "  / ╰─╯ ╭────╮",
+      " ( " .. (state == "typing" and beat % 2 == 0 and "ᵕ" or "o") .. "  o│" .. screen .. "│",
+      "  ╰─────┴────┴─",
+    }
+    for i, row in ipairs(rows) do
+      local _, n = row:gsub("[^\128-\191]", "")
+      rows[i] = row .. (" "):rep(16 - n)
+    end
+    cache[id] = rows
+    return rows
+  end
   local function pixel(x, y)
-    if blink and (x == 4 or x == 5 or x == 8 or x == 9) and y == 5 then
+    if eyes and (x == 4 or x == 5 or x == 9 or x == 10) and y == 4 then
       return "f"
     end
-    if active and y == 10 and (x == 6 or x == 7) then
-      return "F"
+    if state == "thinking" and y == 2 and x >= 12 and x % 2 == 0 and x <= 12 + beat * 2 then
+      return "g"
     end
-    return face[y]:sub(x, x)
+    if
+      state == "waiting"
+      and beat ~= 3
+      and ((y == 1 and x >= 13 and x <= 15) or (x == 15 and y == 2) or (x == 14 and (y == 3 or y == 5)))
+    then
+      return "g"
+    end
+    if state == "search" and y == 10 and x == 11 + beat then
+      return "c"
+    end
+    if state == "tool" and y == 10 and x > 10 and x <= 11 + beat then
+      return "g"
+    end
+    if state == "typing" and y == 10 and x == (beat % 2 == 0 and 5 or 8) then
+      return "f"
+    end
+    if state == "typing" and y == 9 and x == (beat % 2 == 0 and 5 or 8) then
+      return "w"
+    end
+    if state == "sleep" and y == 2 and x >= 13 and x <= 15 then
+      return "s"
+    end
+    if state == "error" and x == 14 and (y == 1 or y == 2 or y == 4) then
+      return "b"
+    end
+    return sprite[y]:sub(x, x)
   end
+  local lines = {}
   for y = 1, 12, 2 do
     local row, last = "", ""
-    for x = 1, 12 do
+    for x = 1, 16 do
       local a, b = pixel(x, y), pixel(x, y + 1)
-      if rgb then
-        local style = "\27[38;2;" .. colors[a] .. "m\27[48;2;" .. colors[b] .. "m"
-        row = row .. (style == last and "" or style) .. "▀"
-        last = style
-      else
-        row = row .. (a == "." and b == "." and " " or (a == "n" or b == "n") and "█" or "░")
-      end
+      local style = "\27[38;2;" .. palette[a] .. "m\27[48;2;" .. palette[b] .. "m"
+      row = row .. (style == last and "" or style) .. "▀"
+      last = style
     end
     lines[#lines + 1] = row
   end

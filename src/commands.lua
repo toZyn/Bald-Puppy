@@ -4,6 +4,7 @@ M.names = {
   "/help",
   "/skills",
   "/search",
+  "/ask",
   "/reload",
   "/trust",
   "/changelog",
@@ -32,6 +33,24 @@ M.names = {
 function M.run(line, opts, app, session, reset, prompt, images)
   local cmd, rest = line:match("^(/[%w_-]+)%s*(.*)$")
   local runtime = opts.runtime
+  if cmd == "/ask" then
+    if not opts.ask or not opts.selected.ask_user then
+      return "Use an interactive terminal with ask_user enabled."
+    end
+    if rest:find("|", 1, true) then
+      local items = {}
+      for part in rest:gmatch("[^|]+") do
+        if part:find("%S") then
+          items[#items + 1] = part:match("^%s*(.-)%s*$")
+        end
+      end
+      assert(#items >= 2, "Usage: /ask Question | First option | Second option")
+      local title = table.remove(items, 1)
+      local answer = opts.ask({ question = title, options = items }, {})
+      return prompt(title .. "\nMy answer: " .. answer, images)
+    end
+    return prompt("Ask me a question using ask_user with several distinct options. " .. rest, images)
+  end
   if cmd == "/search" then
     if rest == "" then
       return "Usage: /search public search terms"

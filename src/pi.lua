@@ -237,7 +237,12 @@ local function main(previous)
       name = name,
       description = description,
       executionMode = "sequential",
-      parameters = { type = "object", properties = properties, required = required, additionalProperties = false },
+      parameters = {
+        type = "object",
+        properties = properties,
+        required = required,
+        additionalProperties = false,
+      },
       execute = function(_, a, signal)
         return { content = { { type = "text", text = fn(a, signal) } } }
       end,
@@ -256,6 +261,7 @@ local function main(previous)
       },
       { "question" },
       function(a, signal)
+        opts.asked = true
         return assert(opts.ask, "No interactive terminal")(a, signal)
       end
     )
@@ -486,7 +492,7 @@ local function main(previous)
   if opts.thinking then
     runtime.command({ type = "set_thinking_level", level = opts.thinking })
   end
-  local function prompt(input, images)
+  local function prompt(input, images, answered)
     turns = 0
     local command, args = input:match("^(/[%w_%-]+)%s*(.*)$")
     if opts.customCommands[command] then
@@ -569,6 +575,7 @@ local function main(previous)
           end
         end
       end
+      opts.asked = false
       app:prompt(input, images)
     end)
     app.options.transformContext = transform
@@ -582,6 +589,48 @@ local function main(previous)
     end
     if app.state.errorMessage then
       error(app.state.errorMessage, 0)
+    end
+    local last = app.state.messages[#app.state.messages]
+    if
+      opts.ask
+      and opts.selected.ask_user
+      and not answered
+      and not opts.asked
+      and last
+      and last.role == "assistant"
+      and last.stopReason == "stop"
+    then
+      local text = {}
+      for _, b in ipairs(last.content or {}) do
+        if b.type == "text" then
+          text[#text + 1] = b.text
+        end
+      end
+      local visible = require("markdown").visible(table.concat(text, " "))
+      local question = visible:match("([^\n]+%?)%s*$")
+      local choices = {}
+      for line in visible:gmatch("[^\n]+") do
+        local option = line:match("^%s*%d+[.)]%s+(.+)")
+          or line:match("^%s*[-*]+%s+(.+)")
+          or line:match("^%s*•%s+(.+)")
+        if option and #choices < 8 then
+          choices[#choices + 1] = option
+        end
+        if not question then
+          question = line:match("([^\n]+%?)%s*$")
+        end
+      end
+      local explicitQuestion = input:lower():find("ask me", 1, true) or input:lower():match("preg[uú]+ntame")
+      if explicitQuestion and not question then
+        question = "What would you like to work on?"
+      end
+      if explicitQuestion and #choices == 0 and question == "What would you like to work on?" then
+        choices = { "Build a feature", "Fix a bug", "Review code" }
+      end
+      if question and (#choices >= 2 or explicitQuestion) and not visible:find("```", 1, true) then
+        local reply = opts.ask({ question = question, options = choices }, {})
+        return prompt(reply, nil, true)
+      end
     end
   end
   opts.prompt = prompt

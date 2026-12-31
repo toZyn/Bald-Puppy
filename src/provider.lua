@@ -99,6 +99,61 @@ function M.request(model, ctx, ollama)
   return body
 end
 
+-- Check completed prose paragraphs once, independent of network chunk boundaries.
+-- Repeated code and lists are legitimate, so do not apply this heuristic there.
+local function repetitionGuard()
+  local start, anchor, firstEnd, hits, fence = 1, nil, nil, 0, false
+  return function(text, part)
+    if not part:find("\n", 1, true) then
+      return
+    end
+    while true do
+      local stop = text:find("\n", start, true)
+      if not stop then
+        return
+      end
+      local line = text:sub(start, stop - 1)
+      start = stop + 1
+      if line:match("^%s*```") or line:match("^%s*~~~") then
+        fence = not fence
+      end
+      if line:find("%S") then
+        if fence or #line < 64 or #line > 1600 or line:match("^%s*[%d|#>%-]") then
+          anchor, hits = nil, 0
+        else
+          local key = line:lower():gsub("%s+", " ")
+          local prefix = key:sub(1, 20)
+          local words, total, common = {}, 0, 0
+          for token in key:gmatch("[%w_\128-\255]+") do
+            if not words[token] then
+              words[token] = true
+              total = total + 1
+              if anchor and anchor.words[token] then
+                common = common + 1
+              end
+            end
+          end
+          if
+            anchor
+            and (
+              anchor.key == key
+              or (anchor.prefix == prefix and total >= 8 and common >= math.max(total, anchor.total) * 0.72)
+            )
+          then
+            hits = hits + 1
+            if hits >= 3 then
+              return firstEnd
+            end
+          else
+            anchor = { key = key, prefix = prefix, words = words, total = total }
+            hits, firstEnd = 1, stop - 1
+          end
+        end
+      end
+    end
+  end
+end
+
 local function parse(lines, model, provider, update, signal, onPacket)
   local ollama = provider == "ollama"
   local msg = { role = "assistant", model = model, provider = provider, content = {}, timestamp = clock() }
@@ -113,6 +168,7 @@ local function parse(lines, model, provider, update, signal, onPacket)
     cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0, total = 0 },
   }
   local calls, indices = {}, {}
+  local repeated = repetitionGuard()
   local reason, problem
   local ended = {}
   local function event(kind, i, delta)
@@ -141,6 +197,9 @@ local function parse(lines, model, provider, update, signal, onPacket)
       end
     end
     if data == "[DONE]" then
+      if not reason and indices.text and not next(calls) then
+        reason = "stop"
+      end
       break
     end
     if data and data ~= "" then
@@ -201,7 +260,15 @@ local function parse(lines, model, provider, update, signal, onPacket)
           event("text_start", indices.text)
         end
         local block = msg.content[indices.text]
-        block.text = block.text .. part
+        local text = block.text .. part
+        local cutoff = not next(calls) and repeated(text, part)
+        if cutoff then
+          block.text = text:sub(1, cutoff)
+          problem = "Stopped repeated model output."
+          reason = "error"
+          break
+        end
+        block.text = text
         event("text_delta", indices.text, part)
       end
       if type(delta.tool_calls) == "table" then

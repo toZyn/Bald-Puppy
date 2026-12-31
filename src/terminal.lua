@@ -82,13 +82,14 @@ end
 local mascot = require("mascot")
 local rgb = not os.getenv("NO_COLOR")
 local motion = not os.getenv("NO_MOTION") and not os.getenv("BALD_PUPPY_NO_MOTION")
-local reset = rgb and "\27[48;2;26;29;34m\27[38;2;232;235;231m" or ""
+local reset = rgb and "\27[48;2;16;17;20m\27[38;2;232;235;231m" or ""
 local function color(n)
   if not rgb then
     return ""
   end
-  local tone = n == 81 and "133;221;201"
-    or n == 114 and "250;199;142"
+  local tone = n == 240 and "53;57;64"
+    or n == 81 and "235;237;241"
+    or n == 114 and "133;221;201"
     or n == 203 and "255;155;145"
     or n and n >= 244 and n <= 248 and "163;174;192"
     or "232;235;231"
@@ -144,6 +145,7 @@ local descriptions = {
   ["scoped-models"] = "Limit model cycling",
   skills = "Browse skills",
   search = "Search the public web",
+  ask = "Ask me a question",
   mcp = "Inspect MCP servers",
 }
 local function keys(timeout)
@@ -212,7 +214,7 @@ local function ui(app, opts, run, initial, images)
   end
   local function draw(force)
     local now = clock(1)
-    if not force and now - lastPaint < 33 then
+    if not force and now - lastPaint < 60 then
       return
     end
     lastPaint = now
@@ -233,10 +235,10 @@ local function ui(app, opts, run, initial, images)
     end
     local frame = {}
     local pad = cols >= 40 and 2 or 1
-    local margin = rows >= 18 and 2 or 1
+    local margin = rows >= 18 and 1 or 0
     local w = cols - pad * 2 - 1
     local h = rows - margin - 1
-    local phase = motion and math.floor((now - epoch) / 64) or 1
+    local phase = motion and math.floor((now - epoch) / 90) or 1
     local function raw(i, text)
       frame[i] = (" "):rep(pad) .. text .. reset
     end
@@ -248,32 +250,42 @@ local function ui(app, opts, run, initial, images)
     end
     local modelName = opts.pendingModel and "No model" or s.model or "No model"
     local provider = opts.pendingModel and "Offline · /login" or opts.provider or "Offline · /login"
-    local title = "Bald Puppy 1.12.0"
-    local state = running
-        and (now - lastText < 500 and "typing" or status == "Thinking" and "thinking" or status == "Working" and "thinking" or "typing")
+    local state = question and "waiting"
+      or (opts.searchSignal or running and status == "web_search") and "search"
+      or running and (now - lastText < 550 and "typing" or (status == "Working" or status == "Thinking") and "thinking" or "tool")
+      or s.errorMessage and "error"
+      or input ~= "" and "typing"
       or now - activity > 30000 and "sleep"
       or "idle"
     local header = 0
+    local label = ({
+      waiting = "Your input",
+      search = "Searching",
+      thinking = "Thinking",
+      typing = "Typing",
+      tool = status,
+      error = "Attention",
+      sleep = "Resting",
+      idle = "Ready",
+    })[state]
     if h >= 7 then
-      header = 1
-      if menu or login or question or palette then
-        place(margin + 1, " Bald Puppy   /   " .. (question and "Decision" or "Workspace"), 81)
-      elseif w < 30 or h < 16 or #s.messages > 1 or panel then
-        place(margin + 1, " Bald Puppy  ·  " .. modelName, 81)
-      else
+      if w >= 28 and h >= 15 then
         local art = mascot(state, phase, rgb)
         header = #art
         local cwd = opts.resources.cwd
-        local info = { title, "", modelName, provider, "", cwd:match("[^/]+$") or cwd }
+        local info = { "Bald Puppy", modelName, provider, "", cwd:match("[^/]+$") or cwd, "● " .. label }
         for i, line in ipairs(art) do
           raw(
             margin + i,
-            line .. reset .. "  " .. color(i == 1 and 81 or i == 3 and 252 or 245) .. clip(info[i], w - 14)
+            line .. reset .. "  " .. color(i == 1 and 81 or i == 6 and 114 or 245) .. clip(info[i], w - 18)
           )
         end
+      else
+        header = 1
+        place(margin + 1, w >= 24 and " ᐡ•ᴥ•ᐡ ▣  Bald Puppy  ·  " .. label or " Bald Puppy", 81)
       end
     end
-    local offset = margin + header
+    local offset = margin + header + (h >= 22 and 1 or 0)
     local top = rows - 4
     local available = math.max(0, top - offset - 2)
     local rule = rail(w, running and phase or 0)
@@ -366,6 +378,44 @@ local function ui(app, opts, run, initial, images)
       md.render(clean(md.visible(body)), w - 4, wrap, color, reset, rgb, log)
     end
     local completed = {}
+    local function diff(a)
+      if type(a) ~= "table" or type(a.path) ~= "string" then
+        return
+      end
+      local changes = type(a.edits) == "table" and a.edits or { a }
+      if changes.oldText then
+        changes = { changes }
+      end
+      local total, lines = 0, {}
+      local function push(text, tone, mark)
+        if type(text) ~= "string" or text == "" then
+          return
+        end
+        for row in (text:gsub("\n$", "") .. "\n"):gmatch("([^\n]*)\n") do
+          total = total + 1
+          if total <= (expanded and 80 or 6) then
+            lines[#lines + 1] = { mark .. row, tone }
+          end
+        end
+      end
+      for _, change in ipairs(changes) do
+        if type(change) == "table" then
+          push(change.oldText, 203, "− ")
+          push(change.newText, 114, "+ ")
+        end
+      end
+      if #lines == 0 then
+        return
+      end
+      add("╭─ " .. clip(a.path, w - 8), 245)
+      for _, item in ipairs(lines) do
+        add("│ " .. clip(item[1], w - 6), item[2])
+      end
+      if #lines < total then
+        add("│ … " .. (total - #lines) .. " more lines", 245)
+      end
+      add("╰" .. ("─"):rep(w - 6), 240)
+    end
     local function render(m)
       if m.role == "custom" then
         if not m.display then
@@ -385,7 +435,8 @@ local function ui(app, opts, run, initial, images)
         return
       end
       if m.role == "user" then
-        add("› You", 245)
+        add("You", 245)
+        log[#log].speaker = "user"
       elseif m.role == "assistant" then
         local visible = m.errorMessage or thinking or expanded or type(m.content) == "string"
         if not visible then
@@ -393,7 +444,7 @@ local function ui(app, opts, run, initial, images)
             if
               (b.type == "text" and md.visible(b.text) ~= "")
               or b.type == "image"
-              or (b.type == "toolCall" and not completed[b.id])
+              or (b.type == "toolCall" and (b.name == "edit" or not completed[b.id]))
             then
               visible = true
               break
@@ -403,7 +454,8 @@ local function ui(app, opts, run, initial, images)
         if not visible then
           return
         end
-        add("● Bald Puppy", 81)
+        add("✎ Bald Puppy", 81)
+        log[#log].speaker = "assistant"
       elseif m.role == "toolResult" then
         local ok, custom =
           pcall(opts.renderTool, m.toolName, "renderResult", m, { expanded = expanded, isPartial = false })
@@ -412,9 +464,9 @@ local function ui(app, opts, run, initial, images)
           return
         end
         if m.toolCallId then
-          completed[m.toolCallId] = true
+          completed[m.toolCallId] = m
         end
-        add((m.isError and "✗ " or "✓ ") .. m.toolName, m.isError and 203 or 114)
+        log[#log + 1] = { nil, m.isError and 203 or 245, tool = m.toolName, failed = m.isError, count = 1 }
         if not expanded and not m.isError then
           return
         end
@@ -432,6 +484,13 @@ local function ui(app, opts, run, initial, images)
           end
         elseif b.type == "thinking" and thinking then
           add(markdown(b.thinking, "assistant-thinking"), 244)
+        elseif
+          b.type == "toolCall"
+          and b.name == "edit"
+          and completed[b.id]
+          and not completed[b.id].isError
+        then
+          diff(b.arguments)
         elseif b.type == "toolCall" and (expanded or not completed[b.id]) then
           local ok, custom =
             pcall(opts.renderTool, b.name, "renderCall", b.arguments, { expanded = expanded })
@@ -450,9 +509,19 @@ local function ui(app, opts, run, initial, images)
       if m.errorMessage then
         add(m.errorMessage, 203)
       end
-      add("", 245)
     end
-    if not force and not running and cachedLog and cachedLog.w == w and cachedLog.h == h then
+    if
+      cachedLog
+      and cachedLog.w == w
+      and cachedLog.h == h
+      and cachedLog.messages == s.messages
+      and cachedLog.count == #s.messages
+      and cachedLog.panel == panel
+      and cachedLog.expanded == expanded
+      and cachedLog.thinking == thinking
+      and scroll <= cachedLog.scroll
+      and not s.streamingMessage
+    then
       log = cachedLog.lines
     else
       -- Render only the visible tail, plus the requested scrollback.
@@ -478,8 +547,51 @@ local function ui(app, opts, run, initial, images)
           add("/help    Browse commands", 245)
         end
       end
+      -- A user message and its answer each get one divider. Tool rounds remain inside the answer.
+      local rows, speaker = {}, nil
+      local function heading(who)
+        if #rows > 0 then
+          rows[#rows + 1] = { "", 245 }
+        end
+        rows[#rows + 1] = { ("─"):rep(w - 4), 240 }
+        rows[#rows + 1] = { who == "user" and "› You" or "✎ Bald Puppy", who == "user" and 245 or 81 }
+        speaker = who
+      end
+      local function append(group)
+        for _, line in ipairs(group) do
+          local prev = rows[#rows]
+          if line.speaker then
+            if line.speaker == "user" or speaker ~= line.speaker then
+              heading(line.speaker)
+            elseif prev and prev.tool then
+              rows[#rows + 1] = { "", 245 }
+            end
+          elseif line.tool then
+            if speaker ~= "assistant" then
+              heading("assistant")
+            end
+            if prev and prev.tool == line.tool and not line.failed and not prev.failed and not expanded then
+              prev.count = prev.count + 1
+            else
+              rows[#rows + 1] = line
+            end
+          else
+            rows[#rows + 1] = line
+          end
+        end
+      end
+      append(log)
       for i = #groups, 1, -1 do
-        for _, line in ipairs(groups[i]) do
+        append(groups[i])
+      end
+      log = {}
+      for _, line in ipairs(rows) do
+        if line.tool then
+          local desc = line.failed and (line.tool .. " failed")
+            or line.count == 1 and (line.tool .. " completed")
+            or ("%d %s calls completed"):format(line.count, line.tool)
+          add("  ╰┈➤ " .. desc, line[2])
+        else
           log[#log + 1] = line
         end
       end
@@ -487,7 +599,19 @@ local function ui(app, opts, run, initial, images)
         log = {}
         add(panel, 252)
       end
-      cachedLog = not running and { w = w, h = h, lines = log } or nil
+      cachedLog = not s.streamingMessage
+          and {
+            w = w,
+            h = h,
+            lines = log,
+            messages = s.messages,
+            count = #s.messages,
+            panel = panel,
+            expanded = expanded,
+            thinking = thinking,
+            scroll = scroll,
+          }
+        or nil
     end
     scroll = math.min(scroll, math.max(0, #log - available))
     local first = math.max(1, #log - available + 1 - scroll)
@@ -581,6 +705,9 @@ local function ui(app, opts, run, initial, images)
       end
     end
     lastFrame = frame
+    if #output == 1 and not force then
+      return
+    end
     if not running or question then
       output[#output + 1] = location(top + 1, pad + 4 + x) .. "\27[?25h"
     end
@@ -653,6 +780,10 @@ local function ui(app, opts, run, initial, images)
       end)
       menu = { command = text, all = all }
       filter("")
+      return
+    end
+    if text == "/ask" then
+      setInput("/ask ")
       return
     end
     if text == "/search" then
@@ -757,6 +888,10 @@ local function ui(app, opts, run, initial, images)
       message = "Fork created"
     end
     notice = ok and (message or notice) or tostring(message)
+    local latest = s.messages[#s.messages]
+    if latest and latest.errorMessage and notice == latest.errorMessage then
+      notice = ""
+    end
     if type(notice) == "string" and (notice:find("\n") or #notice >= oldWidth) then
       panel, notice = notice, "PgUp/PgDn · Esc close"
       scroll = math.max(0, #wrap(clean(panel), math.max(4, oldWidth - 9)) + 1)
@@ -1072,7 +1207,7 @@ local function ui(app, opts, run, initial, images)
   end
   draw(true)
   while not quit and not opts.reload and not opts.shutdown do
-    poll(motion and #s.messages <= 1 and 100 or 250)
+    poll(motion and 90 or 250)
   end
 end
 function M.run(...)
