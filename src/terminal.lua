@@ -600,17 +600,30 @@ local function ui(app, opts, run, initial, images)
         local head = log
         log = {}
         local speaker, items = nil, {}
+        -- Leave exactly one blank line between the end of a reply and its divider.
+        local function spaceBeforeDivider()
+          while #log > 0 and log[#log][1] == "" and not log[#log].heading do
+            log[#log] = nil
+          end
+          if #log > 0 and not log[#log].heading then
+            add("", 245)
+          end
+        end
         local function finish(complete)
           if speaker ~= "assistant" then
             return
           end
           if complete and #items > 0 then
             local text, failed = require("calls").summary(items)
+            if log[#log] and log[#log][1] ~= "" then
+              add("", 245)
+            end
             for i, line in ipairs(wrap(clean(text), math.max(2, w - 10), true)) do
               add((i == 1 and "  ╰┈➤ " or "      ") .. line, failed and 203 or 245)
             end
           end
           if complete then
+            spaceBeforeDivider()
             add(("─"):rep(w - 4), 240)
           end
           items = {}
@@ -632,6 +645,9 @@ local function ui(app, opts, run, initial, images)
               end
               if line.tool then
                 items[#items + 1] = line
+                -- Show each call where it ran; the closing summary repeats the totals.
+                local name = tostring(line.tool or "tool")
+                add("  ╰┈➤ " .. name .. (line.failed and " failed" or " completed"), line.failed and 203 or 245)
               end
             else
               log[#log + 1] = line
