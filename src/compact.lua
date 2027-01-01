@@ -57,6 +57,26 @@ return function(app, session, extra, active)
   local summary = table.concat(parts)
   assert(#summary > 0, "Empty summary")
   local tokens = result.usage and result.usage.input or 0
-  app.state.messages = session.compact(summary, messages[boundary], messages[1], tokens)
+  local calls = require("calls")
+  local kept = messages[boundary]
+  local carried
+  if kept.role ~= "user" or calls.continues(kept) then
+    carried = {}
+    for i = boundary - 1, 1, -1 do
+      local m = messages[i]
+      if m.role == "toolResult" then
+        table.insert(carried, 1, { tool = m.toolName or "tool", failed = m.isError or false })
+      elseif m.role == "user" then
+        local previous = m.carriedCalls or {}
+        for j = #previous, 1, -1 do
+          table.insert(carried, 1, previous[j])
+        end
+        if not calls.continues(m) then
+          break
+        end
+      end
+    end
+  end
+  app.state.messages = session.compact(summary, messages[boundary], messages[1], tokens, carried)
   return { summary = summary, tokensBefore = tokens }
 end

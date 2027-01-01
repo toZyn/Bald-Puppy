@@ -1,33 +1,74 @@
 local json = require("cjson.safe")
 local M = {}
 
+local function times(n)
+  return n == 2 and "twice" or (n .. " times")
+end
+
+local function join(list, conjunction)
+  if #list < 2 then
+    return list[1] or ""
+  end
+  if not conjunction then
+    return table.concat(list, ", ")
+  end
+  if #list == 2 then
+    return list[1] .. " and " .. list[2]
+  end
+  local head = {}
+  for i = 1, #list - 1 do
+    head[i] = list[i]
+  end
+  return table.concat(head, ", ") .. ", and " .. list[#list]
+end
+
 function M.summary(items)
-  local counts, first, failed, distinct = {}, nil, 0, 0
+  local order, byName, anyFailed = {}, {}, false
   for _, item in ipairs(items) do
-    local name = item.tool
-    if not counts[name] then
-      distinct = distinct + 1
+    local name = tostring(item.tool or "tool")
+    local entry = byName[name]
+    if not entry then
+      entry = { name = name, count = 0, failed = 0 }
+      byName[name] = entry
+      order[#order + 1] = entry
     end
-    counts[name] = (counts[name] or 0) + 1
-    if not first or counts[name] > counts[first] then
-      first = name
-    end
+    entry.count = entry.count + 1
     if item.failed then
-      failed = failed + 1
+      entry.failed = entry.failed + 1
+      anyFailed = true
     end
   end
-  local n = counts[first]
-  local text = first:gsub("^%l", string.upper)
-    .. " was called "
-    .. (n == 1 and "once" or n == 2 and "twice" or n .. " times")
-  local other = #items - n
-  if other > 0 then
-    text = text .. (distinct == 2 and ", and one other tool was used" or ", and other tools were used")
+  local main, failures = {}, {}
+  for _, e in ipairs(order) do
+    local name = e.name:gsub("^%l", string.upper)
+    local n, f = e.count, e.failed
+    if f == 0 then
+      main[#main + 1] = name .. " ran " .. (n > 1 and times(n) .. " " or "") .. "successfully"
+    elseif f == n then
+      failures[#failures + 1] = name .. " failed" .. (n > 1 and " " .. times(n) or "")
+    else
+      local ran = name .. " ran " .. times(n)
+      local failed = f == 1 and "one" or tostring(f)
+      if #order == 1 then
+        main[1] = ran .. "; " .. failed .. " failed"
+      else
+        main[#main + 1] = ran .. " with " .. failed .. (f == 1 and " failure" or " failures")
+      end
+    end
   end
-  if failed > 0 then
-    text = text .. ". " .. failed .. " failed"
+  local text
+  if #failures == 0 then
+    text = join(main, true)
+  elseif #main == 0 then
+    text = join(failures, true)
+  else
+    text = join(main, false) .. ", while " .. join(failures, true)
   end
-  return text .. ".", failed > 0
+  return text .. ".", anyFailed
+end
+
+function M.continues(m)
+  return m.role == "user" and (m.continuation or m.compactedTurn) or false
 end
 
 local function encode(value)
@@ -41,7 +82,7 @@ function M.inspect(messages, query)
   local start = 1
   if not all then
     for i = #messages, 1, -1 do
-      if messages[i].role == "user" then
+      if messages[i].role == "user" and (not M.continues(messages[i]) or messages[i].compactedTurn) then
         start = i + 1
         break
       end

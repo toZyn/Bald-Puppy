@@ -465,6 +465,8 @@ local function ui(app, opts, run, initial, images)
       if m.role == "user" then
         add("You", 245)
         log[#log].speaker = "user"
+        log[#log].continuation = require("calls").continues(m)
+        log[#log].carriedCalls = m.carriedCalls
       elseif m.role == "assistant" then
         local visible = m.stopReason == "aborted"
           or m.stopReason == "length"
@@ -579,7 +581,8 @@ local function ui(app, opts, run, initial, images)
           render(s.streamingMessage)
         end
         for i = #s.messages, 1, -1 do
-          if used + #log >= top + scroll and s.messages[i + 1] and s.messages[i + 1].role == "user" then
+          if used + #log >= top + scroll and s.messages[i + 1] and s.messages[i + 1].role == "user"
+              and not require("calls").continues(s.messages[i + 1]) then
             break
           end
           groups[#groups + 1] = log
@@ -599,7 +602,7 @@ local function ui(app, opts, run, initial, images)
         -- Fold every tool round into the same answer, even when prose separates calls.
         local head = log
         log = {}
-        local speaker, items = nil, {}
+        local speaker, items, continuing = nil, {}, false
         -- Leave exactly one blank line between the end of a reply and its divider.
         local function spaceBeforeDivider()
           while #log > 0 and log[#log][1] == "" and not log[#log].heading do
@@ -610,7 +613,8 @@ local function ui(app, opts, run, initial, images)
           end
         end
         local function finish(complete)
-          if speaker ~= "assistant" then
+          continuing = false
+          if speaker ~= "assistant" and not (#items > 0 and speaker == nil) then
             return
           end
           if complete and #items > 0 then
@@ -630,9 +634,27 @@ local function ui(app, opts, run, initial, images)
         end
         local function append(group)
           for _, line in ipairs(group) do
-            if line.speaker or line.tool then
+            if line.speaker == "user" and line.continuation then
+              if #log > 0 then
+                add("", 245)
+              end
+              add("› You", 245)
+              log[#log].heading = "user"
+              for _, item in ipairs(line.carriedCalls or {}) do
+                items[#items + 1] = item
+              end
+              continuing = true
+            elseif line.speaker or line.tool then
               local who = line.speaker or "assistant"
-              if who == "user" or speaker ~= who then
+              if continuing and who == "assistant" then
+                continuing = false
+                if #log > 0 then
+                  add("", 245)
+                end
+                speaker = who
+                add("✎ Bald Puppy", 81)
+                log[#log].heading = who
+              elseif who == "user" or speaker ~= who then
                 finish(true)
                 if #log > 0 then
                   add("", 245)

@@ -601,7 +601,7 @@ local function main(previous)
         end
       end
       opts.asked = false
-      app:prompt(input, images)
+      app:prompt(input, images, answered)
     end)
     app.options.transformContext = transform
     opts.retrying = false
