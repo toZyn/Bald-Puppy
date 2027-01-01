@@ -71,6 +71,20 @@ function M.continues(m)
   return m.role == "user" and (m.continuation or m.compactedTurn) or false
 end
 
+function M.hasText(m)
+  if m.role ~= "assistant" then
+    return false
+  end
+  local md = require("markdown")
+  local blocks = type(m.content) == "string" and { { type = "text", text = m.content } } or m.content
+  for _, b in ipairs(blocks or {}) do
+    if b.type == "text" and md.visible(b.text or ""):match("%S") then
+      return true
+    end
+  end
+  return false
+end
+
 local function encode(value)
   return json.encode(value) or "[Unable to encode stored value]"
 end

@@ -457,7 +457,13 @@ local function ui(app, opts, run, initial, images)
       return text
     end
     local function richText(body)
+      local start = #log + 1
       md.render(clean(md.visible(body)), w - 4, wrap, color, reset, rgb, log)
+      for i = start, #log do
+        if not blankLine(log[i]) then
+          log[i].prose = true
+        end
+      end
     end
     local completed = {}
     local function diff(a)
@@ -522,7 +528,16 @@ local function ui(app, opts, run, initial, images)
         log[#log].continuation = require("calls").continues(m)
         log[#log].carriedCalls = m.carriedCalls
       elseif m.role == "assistant" then
-        local visible = m.stopReason == "aborted"
+        local missingResult = false
+        if not agentActive and type(m.content) == "table" and m.stopReason ~= "aborted" and m.stopReason ~= "error" then
+          for _, b in ipairs(m.content) do
+            if b.type == "toolCall" and b.id and not completed[b.id] then
+              missingResult = true
+            end
+          end
+        end
+        local visible = missingResult
+          or m.stopReason == "aborted"
           or m.stopReason == "length"
           or m.errorMessage
           or thinking
@@ -550,6 +565,7 @@ local function ui(app, opts, run, initial, images)
         end
         add("✎ Bald Puppy", 81)
         log[#log].speaker = "assistant"
+        log[#log].startsText = require("calls").hasText(m)
       elseif m.role == "toolResult" then
         if m.toolCallId then
           completed[m.toolCallId] = m
@@ -600,12 +616,26 @@ local function ui(app, opts, run, initial, images)
           add("[" .. b.mimeType .. "]", 245)
         end
       end
+      if m.role == "assistant" and type(m.content) == "table" and not agentActive
+          and m.stopReason ~= "aborted" and m.stopReason ~= "error" then
+        for _, b in ipairs(m.content) do
+          if b.type == "toolCall" and b.id and not completed[b.id] then
+            log[#log + 1] = { tool = b.name or "tool", failed = true }
+          end
+        end
+      end
+      local noticeStart = #log + 1
       if m.stopReason == "aborted" then
         add("Cancelled", 245)
       elseif m.stopReason == "length" then
         add("Response stopped at the model output limit.", 203)
       elseif m.errorMessage then
         add(m.errorMessage, 203)
+      end
+      if m.role == "assistant" and (m.stopReason == "aborted" or m.stopReason == "error") then
+        for i = noticeStart, #log do
+          log[i].stopNotice = true
+        end
       end
     end
     if
@@ -651,11 +681,11 @@ local function ui(app, opts, run, initial, images)
             add("Ctrl+J   New line", 245)
           end
         end
-        -- Fold every tool round into the same answer, even when prose separates calls.
+        -- Each contiguous batch of tool calls gets one summary, kept where the batch finished.
         local head = log
         log = {}
-        local speaker, items, continuing = nil, {}, false
-        -- Leave exactly one blank line between the end of a reply and its divider.
+        local speaker, continuing = nil, false
+        local batch = {}
         local function trimTrailingBlanks()
           while #log > 0 and blankLine(log[#log]) do
             log[#log] = nil
@@ -667,41 +697,94 @@ local function ui(app, opts, run, initial, images)
             add("", 245)
           end
         end
-        local function finish(complete)
-          continuing = false
-          if speaker ~= "assistant" and not (#items > 0 and speaker == nil) then
+        local function emitBatch(items)
+          items = items or batch
+          if #items == 0 then
             return
           end
-          if complete and #items > 0 then
-            local text, failed = require("calls").summary(items)
-            trimTrailingBlanks()
-            for i, line in ipairs(wrap(clean(text), math.max(2, w - 10), true)) do
-              add((i == 1 and "  ╰┈➤ " or "      ") .. line, failed and 203 or 245)
-            end
+          local text, failed = require("calls").summary(items)
+          trimTrailingBlanks()
+          for i, line in ipairs(wrap(clean(text), math.max(2, w - 10), true)) do
+            add((i == 1 and "  ╰┈➤ " or "      ") .. line, failed and 203 or 245)
+            log[#log].summary = true
+          end
+          batch = {}
+        end
+        local function afterSummary()
+          return #log > 0 and log[#log].summary
+        end
+        local function finish(complete)
+          continuing = false
+          if speaker ~= "assistant" and #batch == 0 then
+            return
           end
           if complete then
-            spaceBeforeDivider()
-            add(("─"):rep(w - 4), 240)
+            emitBatch()
+            if speaker == "assistant" then
+              spaceBeforeDivider()
+              add(("─"):rep(w - 4), 240)
+              log[#log].divider = true
+            end
+          else
+            -- Show completed calls now. A later iteration without intervening text
+            -- updates this same line in place until the assistant writes again.
+            local running, currentResults = false, 0
+            if agentActive and not s.streamingMessage then
+              for i = #s.messages, 1, -1 do
+                local m = s.messages[i]
+                if m.role == "toolResult" then
+                  currentResults = currentResults + 1
+                elseif m.role == "assistant" then
+                  if m.stopReason ~= "aborted" and m.stopReason ~= "error" and type(m.content) == "table" then
+                    local expected = 0
+                    for _, block in ipairs(m.content) do
+                      if block.type == "toolCall" then
+                        expected = expected + 1
+                      end
+                    end
+                    running = currentResults < expected
+                  end
+                  break
+                elseif m.role == "user" then
+                  break
+                end
+              end
+            end
+            if running then
+              local previous = {}
+              for i = 1, #batch - currentResults do
+                previous[#previous + 1] = batch[i]
+              end
+              emitBatch(previous)
+            else
+              emitBatch()
+            end
           end
-          items = {}
+          batch = {}
+        end
+        local function closeExisting()
+          if #batch > 0 then
+            emitBatch()
+          end
         end
         local function append(group)
           for _, line in ipairs(group) do
             if line.speaker == "user" and line.continuation then
-              if #log > 0 then
+              closeExisting()
+              if #log > 0 and not afterSummary() then
                 add("", 245)
               end
               add("› You", 245)
               log[#log].heading = "user"
-              for _, item in ipairs(line.carriedCalls or {}) do
-                items[#items + 1] = item
-              end
               continuing = true
             elseif line.speaker or line.tool then
               local who = line.speaker or "assistant"
+              if line.startsText then
+                closeExisting()
+              end
               if continuing and who == "assistant" then
                 continuing = false
-                if #log > 0 then
+                if #log > 0 and not afterSummary() then
                   add("", 245)
                 end
                 speaker = who
@@ -709,21 +792,32 @@ local function ui(app, opts, run, initial, images)
                 log[#log].heading = who
               elseif who == "user" or speaker ~= who then
                 finish(true)
-                if #log > 0 then
+                if #log > 0 and not afterSummary() then
                   add("", 245)
                 end
                 speaker = who
                 add(who == "user" and "› You" or "✎ Bald Puppy", who == "user" and 245 or 81)
                 log[#log].heading = who
-              elseif line.speaker and #items > 0 and log[#log][1] ~= "✎ Bald Puppy" then
-                trimTrailingBlanks()
-                add("", 245)
               end
               if line.tool then
-                items[#items + 1] = line
+                batch[#batch + 1] = line
               end
             else
-              log[#log + 1] = line
+              if (line.prose or line.stopNotice) and #batch > 0 then
+                emitBatch()
+              end
+              if afterSummary() and blankLine(line) then
+                -- Keep the text under a summary attached to it.
+              else
+                log[#log + 1] = line
+              end
+            end
+          end
+          -- The first line of a compacted message is its user heading.
+          for _, item in ipairs(group[1] and group[1].carriedCalls or {}) do
+            batch[#batch + 1] = item
+            if item.endBatch then
+              emitBatch()
             end
           end
         end
