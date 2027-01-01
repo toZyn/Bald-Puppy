@@ -6,6 +6,43 @@ Bald Puppy is based on [Pi 1.12.0](https://github.com/earendil-works/pi/tree/58a
 
 ## Install
 
+Install with one command. The script detects the operating system, architecture, libc, package manager and privileges, installs the missing runtime pieces (LuaJIT, lua-cjson, libcurl, libunistring, Bash and the command line tools), downloads the sources and runs `make install`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/toZyn/Bald-Puppy/main/install.sh | sh
+```
+
+Pass options after `sh -s --`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/toZyn/Bald-Puppy/main/install.sh | sh -s -- --yes
+```
+
+| Option | Environment | Effect |
+| --- | --- | --- |
+| `--version REF` | `BALD_PUPPY_VERSION` | Branch, tag or commit to install (default `main`) |
+| `--prefix DIR` | `BALD_PUPPY_PREFIX` | Installation prefix. Default: `~/.local`, `/usr/local` as root, `$PREFIX` on Termux |
+| `--yes`, `-y` | | Non-interactive. Without it, the script asks for confirmation only when a terminal is available |
+| `--uninstall` | | Remove Bald Puppy and the PATH lines the installer added |
+| `--dry-run` | | Print the steps without changing anything |
+| `--help` | | Show the options |
+| | `BALD_PUPPY_REPO` | GitHub repository to download from (default `toZyn/Bald-Puppy`) |
+| | `NO_COLOR` | Disable colored output |
+
+The installer supports Linux, WSL, macOS and Termux. It works with apt, dnf, yum, pacman, apk, zypper, brew and Termux's pkg. When the distribution has no lua-cjson package, it builds lua-cjson with LuaRocks into the prefix. It puts `bald-puppy` in `PREFIX/bin` and adds that directory to PATH in `~/.profile`, `~/.bashrc`, `~/.zshrc` and fish's `conf.d` when needed. Running it again updates the installation. System packages need root or sudo, and the script prints every sudo command before running it. Bald Puppy does not run natively on Windows; use WSL.
+
+No API key is needed during installation. Start `bald-puppy` and use `/login` or `/connect` to configure a provider.
+
+To uninstall:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/toZyn/Bald-Puppy/main/install.sh | sh -s -- --uninstall --yes
+```
+
+Uninstalling keeps your settings and saved keys in `~/.pi-lua` and `~/.pi-lua-auth`.
+
+### Manual install
+
 Clone the current snapshot to avoid downloading older history.
 
 ```sh
