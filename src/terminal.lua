@@ -284,24 +284,28 @@ local function ui(app, opts, run, initial, images)
         local compact = h < 30
         local art = mascot(state, phase, rgb, compact)
         header = #art
+        local cwd = (opts.resources and opts.resources.cwd) or ""
+        local home = os.getenv("HOME")
+        if home and home ~= "" and (cwd == home or cwd:sub(1, #home + 1) == home .. "/") then
+          cwd = "~" .. cwd:sub(#home + 1)
+        end
+        local modelLine = modelName
+        if opts.provider and opts.provider ~= "" and not opts.pendingModel then
+          modelLine = opts.provider .. " / " .. modelName
+        end
         local info = {
-          "Bald Puppy",
-          modelName,
+          "Bald Puppy  ·  1.12.0",
+          modelLine,
+          cwd,
           ("Tools  %d"):format(#s.tools),
           ("Calls  %d"):format(stat.toolCalls),
-          stat.toolCalls > 0 and "/calls" or "/help",
           "● " .. label,
         }
         if compact then
           info = {
-            "Bald Puppy",
-            modelName,
-            ("%d tool%s · %d call%s"):format(
-              #s.tools,
-              #s.tools == 1 and "" or "s",
-              stat.toolCalls,
-              stat.toolCalls == 1 and "" or "s"
-            ),
+            "Bald Puppy  ·  1.12.0",
+            modelLine,
+            cwd,
             "● " .. label,
           }
         end
@@ -321,33 +325,77 @@ local function ui(app, opts, run, initial, images)
       end
     end
     local offset = margin + header + (h >= 22 and 1 or 0)
-    local top = rows - 4
+    local inputLines = { input }
+    if not menu and not login and input:find("\n", 1, true) then
+      inputLines = {}
+      for part in (input .. "\n"):gmatch("(.-)\n") do
+        inputLines[#inputLines + 1] = part
+      end
+    end
+    local inputRows = math.min(4, math.max(1, #inputLines))
+    local top = rows - 3 - inputRows
     local available = math.max(0, top - offset - 2)
     local rule = rail(w, 0)
     raw(top, rule)
-    raw(top + 2, rule)
-    local value = menu and menu.query or login and ("•"):rep(#input) or input:gsub("\n", "↵")
-    local cursor = menu and #value + 1 or login and #value + 1 or #input:sub(1, cur - 1):gsub("\n", "↵") + 1
-    local start, x = cursor, 0
-    while start > 1 do
-      local j = previous(value, start)
-      local n = width(value:sub(j, start - 1))
-      if x + n >= w - 4 then
-        break
-      end
-      x, start = x + n, j
-    end
+    raw(top + 1 + inputRows, rule)
     local hint = question and "Type a custom answer…"
       or login and "API key…"
       or menu and "Filter…"
       or "Message Bald Puppy…"
-    raw(
-      top + 1,
-      color(114)
-        .. " ❯ "
-        .. color(value == "" and 81 or 252)
-        .. clip(value == "" and hint or value:sub(start), w - 4)
-    )
+    local cursorRow, x = 1, 0
+    if menu or login or #inputLines == 1 then
+      local value = menu and menu.query or login and ("•"):rep(#input) or input
+      local cursor = menu and #value + 1 or login and #value + 1 or cur
+      local start = cursor
+      while start > 1 do
+        local j = previous(value, start)
+        local n = width(value:sub(j, start - 1))
+        if x + n >= w - 4 then
+          break
+        end
+        x, start = x + n, j
+      end
+      raw(
+        top + 1,
+        color(114)
+          .. " ❯ "
+          .. color(value == "" and 81 or 252)
+          .. clip(value == "" and hint or value:sub(start), w - 4)
+      )
+    else
+      local before = input:sub(1, cur - 1)
+      local lineIndex = 1
+      for _ in before:gmatch("\n") do
+        lineIndex = lineIndex + 1
+      end
+      local lineStart = before:match(".*\n()") or 1
+      local firstLine = math.max(1, lineIndex - inputRows + 1)
+      for row = 1, inputRows do
+        local idx = firstLine + row - 1
+        local text = inputLines[idx] or ""
+        local prefix = idx == 1 and " ❯ " or "   "
+        raw(top + row, color(114) .. prefix .. color(252) .. clip(text, w - 4))
+      end
+      cursorRow = lineIndex - firstLine + 1
+      local shown = inputLines[lineIndex] or ""
+      local target = cur - lineStart + 1
+      local sliceStart, used, scan = 1, 0, 1
+      while scan < target and scan <= #shown do
+        local nxt = nextChar(shown, scan)
+        local n = width(shown:sub(scan, nxt - 1))
+        if used + n >= w - 4 then
+          sliceStart = nxt
+          used = 0
+        end
+        used = used + n
+        scan = nxt
+      end
+      x = used
+      if sliceStart > 1 then
+        local prefix = lineIndex == 1 and " ❯ " or "   "
+        raw(top + cursorRow, color(114) .. prefix .. color(252) .. clip(shown:sub(sliceStart), w - 4))
+      end
+    end
     local model = opts.runtime.model()
     local limit = model.contextWindow
     local count = 0
@@ -359,13 +407,15 @@ local function ui(app, opts, run, initial, images)
         break
       end
     end
-    local details = limit and limit > 0 and ("%d / %d (%.1f%%)"):format(count, limit, 100 * count / limit)
-      or "Ctrl+P  Commands"
-    if w >= 64 then
-      details = (limit and limit > 0 and "Context  " or "")
-        .. details
-        .. "   ·   Reasoning  "
-        .. (s.thinkingLevel or "off")
+    local details = modelName
+    if limit and limit > 0 then
+      details = details .. ("   ·   %d / %d (%.1f%%)"):format(count, limit, 100 * count / limit)
+    end
+    if w >= 48 then
+      details = details .. "   ·   Reasoning  " .. (s.thinkingLevel or "off")
+    end
+    if w >= 78 then
+      details = details .. "   ·   Ctrl+P  Commands"
     end
     if opts.pendingModel then
       details = "Offline · /login"
@@ -446,7 +496,7 @@ local function ui(app, opts, run, initial, images)
       if #lines < total then
         add("│ … " .. (total - #lines) .. " more lines", 245)
       end
-      add("╰" .. ("─"):rep(w - 6), 240)
+      add("╰" .. ("─"):rep(math.max(2, math.min(w - 6, 48))), 240)
     end
     local function render(m)
       if m.role == "custom" then
@@ -598,6 +648,7 @@ local function ui(app, opts, run, initial, images)
             add("", 245)
             add("/model   Select model", 252)
             add("/help    Browse commands", 245)
+            add("Ctrl+J   New line", 245)
           end
         end
         -- Fold every tool round into the same answer, even when prose separates calls.
@@ -802,7 +853,7 @@ local function ui(app, opts, run, initial, images)
       return
     end
     if not running or question then
-      output[#output + 1] = location(top + 1, pad + 4 + x) .. "\27[?25h"
+      output[#output + 1] = location(top + cursorRow, pad + 4 + x) .. "\27[?25h"
     end
     -- Commit changed rows together on terminals supporting synchronized updates.
     io.write("\27[?2026h" .. table.concat(output) .. "\27[?2026l")

@@ -72,15 +72,35 @@ function M.render(body, w, wrap, color, reset, rgb, log)
       end
     end
     local offset, active = 1, ""
-    for _, row in ipairs(wrap(table.concat(parts), w, not literal)) do
+    local plain = table.concat(parts)
+    local hang
+    if not literal then
+      hang = plain:match("^(%s*•%s)") or plain:match("^(%s*✓%s)") or plain:match("^(%s*○%s)") or plain:match("^(%s*%d+[.)]%s)")
+    end
+    local rows = wrap(plain, w, not literal)
+    if hang and #rows > 1 then
+      local pad = (" "):rep(select(2, hang:gsub("[^" .. string.char(128) .. "-" .. string.char(191) .. "]", "")))
+      local rebuilt = { rows[1] }
+      local rest = plain:sub(#rows[1] + 1):gsub("^%s+", "")
+      for _, row in ipairs(wrap(rest, math.max(4, w - #hang), true)) do
+        rebuilt[#rebuilt + 1] = pad .. row
+      end
+      rows = rebuilt
+    end
+    for rowIndex, row in ipairs(rows) do
       local rendered = { active }
+      local skip = (hang and rowIndex > 1) and select(2, hang:gsub("[^" .. string.char(128) .. "-" .. string.char(191) .. "]", "")) or 0
       for j = 1, #row do
+        if j <= skip then
+          rendered[#rendered + 1] = row:sub(j, j)
+        else
         if styles[offset] then
           active = styles[offset]
           rendered[#rendered + 1] = active
         end
         rendered[#rendered + 1] = row:sub(j, j)
         offset = offset + 1
+        end
       end
       log[#log + 1] = { table.concat(rendered) .. (rgb and "\27[0m" .. reset or ""), tone, true }
     end
@@ -97,13 +117,13 @@ function M.render(body, w, wrap, color, reset, rgb, log)
     elseif marker and (not fence or marker == fence) then
       if fence then
         fence = nil
-        emit(("─"):rep(w), 245, true)
+        emit("╰" .. ("─"):rep(math.max(2, math.min(w - 1, 48))), 245, true)
       else
         fence = marker
-        emit("─ " .. (lang == "" and "code" or lang), 81, true)
+        emit("╭─ " .. (lang == "" and "code" or lang), 81, true)
       end
     elseif fence then
-      emit(line, 252, true)
+      emit("│ " .. line, 252, true)
     elseif
       line:find("|", 1, true)
       and (lines[i + 1] or ""):find("---", 1, true)
