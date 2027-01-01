@@ -159,6 +159,8 @@ local function open(path, resume, parentSession)
             role = "user",
             content = "Prior conversation summary:\n" .. summary.summary,
             timestamp = clock(),
+            compactedTurn = summary.compactedTurn,
+            carriedCalls = summary.carriedCalls,
           }
           boundary = nil
           break
@@ -279,7 +281,7 @@ local function open(path, resume, parentSession)
     end
     add({ type = "message", message = message })
   end
-  function session.compact(summary, first, system, tokens)
+  function session.compact(summary, first, system, tokens, carried)
     for i = #entries, 1, -1 do
       if entries[i].message == first then
         add({
@@ -288,6 +290,8 @@ local function open(path, resume, parentSession)
           firstKeptEntryId = entries[i].id,
           systemMessage = system,
           tokensBefore = tokens,
+          compactedTurn = carried and true or nil,
+          carriedCalls = carried,
         })
         return history()
       end

@@ -633,13 +633,13 @@ function Agent:_run(prompts, skip)
   return result
 end
 
-function Agent:prompt(input, images)
+function Agent:prompt(input, images, continuation)
   if type(input) == "string" then
     local content = { { type = "text", text = input } }
     for _, image in ipairs(images or {}) do
       content[#content + 1] = image
     end
-    input = { role = "user", content = content, timestamp = clock() }
+    input = { role = "user", content = content, timestamp = clock(), continuation = continuation and true or nil }
   end
   return self:_run(input.role and { input } or input)
 end
