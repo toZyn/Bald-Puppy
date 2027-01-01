@@ -75,6 +75,10 @@ local function wrap(text, cols, words)
   lines[#lines + 1] = text:sub(start)
   return lines, n
 end
+local function blankLine(line)
+  return line ~= nil and not line.heading and (line[1] or ""):gsub("\27%[[%d;]*m", ""):match("^%s*$") ~= nil
+end
+
 local function location(row, col)
   return ("\27[%d;%dH"):format(row, col)
 end
@@ -507,7 +511,7 @@ local function ui(app, opts, run, initial, images)
           add(custom, 246)
           return
         end
-        if not expanded and not m.isError then
+        if not expanded then
           return
         end
       end
@@ -515,10 +519,7 @@ local function ui(app, opts, run, initial, images)
       for _, b in ipairs(blocks or {}) do
         if b.type == "text" then
           local body = markdown(b.text, m.role)
-          if m.role == "toolResult" and m.isError and not expanded then
-            local brief = body:gsub("^.-%.lua:%d+:%s*", ""):match("^[^\n]*")
-            add(m.toolName .. " failed · " .. clip(brief, math.max(30, w * 2)), 203)
-          elseif m.role == "assistant" then
+          if m.role == "assistant" then
             richText(body)
           else
             if body ~= "" then
@@ -604,10 +605,13 @@ local function ui(app, opts, run, initial, images)
         log = {}
         local speaker, items, continuing = nil, {}, false
         -- Leave exactly one blank line between the end of a reply and its divider.
-        local function spaceBeforeDivider()
-          while #log > 0 and log[#log][1] == "" and not log[#log].heading do
+        local function trimTrailingBlanks()
+          while #log > 0 and blankLine(log[#log]) do
             log[#log] = nil
           end
+        end
+        local function spaceBeforeDivider()
+          trimTrailingBlanks()
           if #log > 0 and not log[#log].heading then
             add("", 245)
           end
@@ -619,9 +623,7 @@ local function ui(app, opts, run, initial, images)
           end
           if complete and #items > 0 then
             local text, failed = require("calls").summary(items)
-            if log[#log] and log[#log][1] ~= "" then
-              add("", 245)
-            end
+            trimTrailingBlanks()
             for i, line in ipairs(wrap(clean(text), math.max(2, w - 10), true)) do
               add((i == 1 and "  ╰┈➤ " or "      ") .. line, failed and 203 or 245)
             end
@@ -663,13 +665,11 @@ local function ui(app, opts, run, initial, images)
                 add(who == "user" and "› You" or "✎ Bald Puppy", who == "user" and 245 or 81)
                 log[#log].heading = who
               elseif line.speaker and #items > 0 and log[#log][1] ~= "✎ Bald Puppy" then
+                trimTrailingBlanks()
                 add("", 245)
               end
               if line.tool then
                 items[#items + 1] = line
-                -- Show each call where it ran; the closing summary repeats the totals.
-                local name = tostring(line.tool or "tool")
-                add("  ╰┈➤ " .. name .. (line.failed and " failed" or " completed"), line.failed and 203 or 245)
               end
             else
               log[#log + 1] = line
